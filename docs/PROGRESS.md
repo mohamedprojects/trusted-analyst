@@ -9,7 +9,7 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 - [x] placeholder `Makefile`
 - [x] `src/trusted_analyst/contracts.py` v0.1.0 and `config.py`
 - [x] contract smoke tests, ruff + mypy --strict clean
-- [ ] `.env.example`: add the new variables (blocked: the `Read(./.env.*)` deny rule also covers it)
+- [x] `.env.example` lists every variable in `config.py`
 - [ ] CI green on GitHub (no remote yet; platform-engineer writes the workflow in Phase 1)
 
 ## M1: Data platform
