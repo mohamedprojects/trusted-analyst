@@ -1,0 +1,14 @@
+.git
+.venv
+.env
+.env.*
+!.env.example
+data
+reports
+**/__pycache__
+.mypy_cache
+.ruff_cache
+.pytest_cache
+dbt/target
+dbt/dbt_packages
+.claude
