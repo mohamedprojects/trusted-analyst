@@ -1,0 +1,71 @@
+"""Runtime settings, read from the environment (and `.env` at runtime only).
+
+Owned by the orchestrator. Every variable here is listed in `.env.example`.
+Model IDs live here and nowhere else.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from trusted_analyst.contracts import LLMProvider
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # ---------------------------------------------------------------- LLM
+    llm_provider: LLMProvider = LLMProvider.FAKE
+    """Which backend `agent/llm.py` uses. `fake` needs no key and replays recorded fixtures."""
+
+    llm_model_default: str = "claude-sonnet-5-5"
+    llm_model_fast: str = "claude-haiku-5-5"
+    llm_model_judge: str = "claude-opus-5-5"
+
+    anthropic_api_key: SecretStr | None = None
+
+    # openai_compat backend: OpenRouter / Groq / Ollama. When this provider is active,
+    # LLM_MODEL_* hold that provider's model names (e.g. "openai/gpt-oss-120b:free").
+    openai_compat_base_url: str = "https://openrouter.ai/api/v1"
+    openai_compat_api_key: SecretStr | None = None
+
+    llm_fake_fixtures_dir: Path = Path("tests/fixtures/llm")
+
+    llm_max_retries: int = Field(default=3, ge=0, le=10)
+    llm_timeout_s: float = Field(default=60.0, gt=0)
+
+    # ---------------------------------------------------------------- agent budget
+    agent_prompt_version: str = "v1"
+    agent_max_tool_calls: int = Field(default=12, ge=1)
+    agent_max_tokens_per_question: int = Field(default=60_000, ge=1_000)
+    agent_sql_repair_retries: int = Field(default=2, ge=0, le=5)
+
+    # ---------------------------------------------------------------- warehouse
+    postgres_host: str = "localhost"
+    postgres_port: int = 5432
+    postgres_db: str = "trusted_analyst"
+    postgres_user: str = "ta_admin"
+    postgres_password: SecretStr = SecretStr("change-me")
+    analyst_ro_user: str = "analyst_ro"
+    analyst_ro_password: SecretStr = SecretStr("change-me-too")
+
+    sql_row_limit: int = Field(default=1000, ge=1)
+    sql_statement_timeout_s: int = Field(default=10, ge=1)
+
+    # ---------------------------------------------------------------- observability
+    langfuse_host: str = "http://localhost:3000"
+    langfuse_public_key: SecretStr | None = None
+    langfuse_secret_key: SecretStr | None = None
+
+    @property
+    def tracing_enabled(self) -> bool:
+        return self.langfuse_public_key is not None and self.langfuse_secret_key is not None
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

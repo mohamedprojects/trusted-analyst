@@ -1,0 +1,47 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# data
+data/raw/
+data/processed/
+*.duckdb
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# dbt
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/
+logs/
+
+# dagster
+.dagster_home/
+tmp*/
+
+# eval outputs (reports/*.md and charts are committed deliberately by eval runs)
+reports/*.json.tmp
+evals/.cache/
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# claude code local
+.claude/settings.local.json
+.claude/worktrees/
