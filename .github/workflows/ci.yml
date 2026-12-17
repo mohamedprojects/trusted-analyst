@@ -1,0 +1,130 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UV_FROZEN: "1"
+
+jobs:
+  lint-test:
+    name: ruff, mypy, pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Install dependencies
+        run: uv sync --all-extras
+      - name: Ruff (check + format) on existing source dirs
+        run: make lint
+      - name: Pytest (live tests excluded)
+        run: uv run pytest --cov --cov-report=term-missing:skip-covered --cov-report=xml
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          if-no-files-found: ignore
+
+  dbt:
+    name: dbt build (postgres service) + eval smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: lint-test
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: trusted_analyst
+          POSTGRES_USER: ta_admin
+          POSTGRES_PASSWORD: ci-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ta_admin -d trusted_analyst"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: trusted_analyst
+      POSTGRES_USER: ta_admin
+      POSTGRES_PASSWORD: ci-password
+      ANALYST_RO_USER: analyst_ro
+      ANALYST_RO_PASSWORD: ci-password-ro
+      PGPASSWORD: ci-password
+      KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+      KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+      # secrets cannot be tested in `if:`, so expose "is it set" as plain strings
+      HAS_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Detect what exists yet
+        id: detect
+        run: |
+          [ -f dbt/dbt_project.yml ] && [ -f ingestion/run.py ] && echo "dbt=true" >> "$GITHUB_OUTPUT" || echo "dbt=false" >> "$GITHUB_OUTPUT"
+          [ -f evals/run.py ] && echo "evals=true" >> "$GITHUB_OUTPUT" || echo "evals=false" >> "$GITHUB_OUTPUT"
+          if [ ! -f dbt/dbt_project.yml ] || [ ! -f ingestion/run.py ]; then
+            echo "::notice title=dbt skipped::dbt/dbt_project.yml or ingestion/run.py does not exist yet"
+          fi
+      - uses: astral-sh/setup-uv@v6
+        if: steps.detect.outputs.dbt == 'true'
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - uses: actions/setup-python@v5
+        if: steps.detect.outputs.dbt == 'true'
+        with:
+          python-version-file: .python-version
+      - name: Install dependencies
+        if: steps.detect.outputs.dbt == 'true'
+        run: uv sync --all-extras
+      - name: Create schemas
+        if: steps.detect.outputs.dbt == 'true'
+        run: psql -h localhost -U ta_admin -d trusted_analyst -f docker/postgres/init/01-schemas.sql
+      - name: Cache raw Olist data
+        if: steps.detect.outputs.dbt == 'true'
+        uses: actions/cache@v4
+        with:
+          path: data/raw
+          key: olist-raw-${{ hashFiles('ingestion/**') }}
+          restore-keys: olist-raw-
+      - name: Ingest
+        if: steps.detect.outputs.dbt == 'true'
+        run: uv run python -m ingestion.run
+      - name: dbt build
+        if: steps.detect.outputs.dbt == 'true'
+        run: uv run dbt build --project-dir dbt --profiles-dir dbt
+      - name: Eval smoke
+        if: steps.detect.outputs.dbt == 'true' && steps.detect.outputs.evals == 'true' && env.HAS_ANTHROPIC_KEY == 'true'
+        env:
+          LLM_PROVIDER: anthropic
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: uv run python -m evals.run --suite smoke
+      - name: Eval smoke skipped
+        if: steps.detect.outputs.evals != 'true' || env.HAS_ANTHROPIC_KEY != 'true'
+        run: echo "::notice title=eval-smoke skipped::needs evals/run.py and the ANTHROPIC_API_KEY secret (absent on fork PRs)"
+      - name: Upload eval reports
+        if: always() && steps.detect.outputs.evals == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-smoke-reports
+          path: reports/
+          if-no-files-found: ignore

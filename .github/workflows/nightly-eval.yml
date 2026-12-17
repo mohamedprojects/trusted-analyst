@@ -1,0 +1,104 @@
+name: nightly-eval
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Eval suite to run"
+        default: full
+        type: choice
+        options: [full, smoke]
+
+permissions:
+  contents: read
+
+env:
+  UV_FROZEN: "1"
+
+jobs:
+  eval:
+    name: full eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: trusted_analyst
+          POSTGRES_USER: ta_admin
+          POSTGRES_PASSWORD: ci-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ta_admin -d trusted_analyst"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: trusted_analyst
+      POSTGRES_USER: ta_admin
+      POSTGRES_PASSWORD: ci-password
+      ANALYST_RO_USER: analyst_ro
+      ANALYST_RO_PASSWORD: ci-password-ro
+      PGPASSWORD: ci-password
+      KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+      KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+      HAS_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Detect what exists yet
+        id: detect
+        run: |
+          ok=true
+          for f in dbt/dbt_project.yml ingestion/run.py evals/run.py; do
+            [ -f "$f" ] || { ok=false; echo "::notice title=eval skipped::$f does not exist yet"; }
+          done
+          [ "$HAS_ANTHROPIC_KEY" = "true" ] || { ok=false; echo "::notice title=eval skipped::ANTHROPIC_API_KEY secret is not set"; }
+          echo "run=$ok" >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@v6
+        if: steps.detect.outputs.run == 'true'
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - uses: actions/setup-python@v5
+        if: steps.detect.outputs.run == 'true'
+        with:
+          python-version-file: .python-version
+      - name: Install dependencies
+        if: steps.detect.outputs.run == 'true'
+        run: uv sync --all-extras
+      - name: Create schemas
+        if: steps.detect.outputs.run == 'true'
+        run: psql -h localhost -U ta_admin -d trusted_analyst -f docker/postgres/init/01-schemas.sql
+      - name: Cache raw Olist data
+        if: steps.detect.outputs.run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: data/raw
+          key: olist-raw-${{ hashFiles('ingestion/**') }}
+          restore-keys: olist-raw-
+      - name: Ingest
+        if: steps.detect.outputs.run == 'true'
+        run: uv run python -m ingestion.run
+      - name: dbt build
+        if: steps.detect.outputs.run == 'true'
+        run: uv run dbt build --project-dir dbt --profiles-dir dbt
+      - name: Eval
+        if: steps.detect.outputs.run == 'true'
+        env:
+          LLM_PROVIDER: anthropic
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          EVAL_SUITE: ${{ inputs.suite || 'full' }}
+        run: uv run python -m evals.run --suite "$EVAL_SUITE"
+      - name: Upload reports
+        if: always() && steps.detect.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-reports-${{ github.run_id }}
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 90
