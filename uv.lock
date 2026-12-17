@@ -2487,7 +2487,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "kaggle", marker = "extra == 'data'" },
-    { name = "langfuse", marker = "extra == 'observability'" },
+    { name = "langfuse", marker = "extra == 'observability'", specifier = ">=3" },
     { name = "matplotlib", marker = "extra == 'eval'", specifier = ">=3.8" },
     { name = "openai" },
     { name = "pandas", marker = "extra == 'data'", specifier = ">=2.2" },

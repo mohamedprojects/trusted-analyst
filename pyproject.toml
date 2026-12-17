@@ -35,7 +35,7 @@ data = [
     "pandas>=2.2",
 ]
 ui = ["streamlit>=1.38", "altair>=5"]
-observability = ["langfuse"]
+observability = ["langfuse>=3"]
 eval = ["pandas>=2.2", "matplotlib>=3.8"]
 
 [dependency-groups]
