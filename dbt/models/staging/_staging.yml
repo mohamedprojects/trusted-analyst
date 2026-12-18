@@ -185,20 +185,3 @@ models:
       - name: product_category_name_english
         description: Category name in English.
         data_tests: [not_null]
-
-  - name: stg_olist__geolocation
-    description: >
-      Zip-prefix geolocation lookup (many rows per prefix). Contains lat/lng, which are on the
-      PII denylist: staging only, never promoted to marts.
-    columns:
-      - name: geolocation_zip_code_prefix
-        description: First five digits of the zip code.
-        data_tests: [not_null]
-      - name: geolocation_lat
-        description: Latitude in degrees.
-      - name: geolocation_lng
-        description: Longitude in degrees.
-      - name: geolocation_city
-        description: Lowercased city name as supplied (spelling varies).
-      - name: geolocation_state
-        description: Two-letter state code.

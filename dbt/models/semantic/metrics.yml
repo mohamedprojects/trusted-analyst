@@ -71,12 +71,13 @@ metrics:
   - name: repeat_customer_rate
     label: Repeat customer rate
     description: >
-      Share of unique customers who placed more than one order (any status), attributed to the
-      period of their first order (cohort view). 0 to 1.
+      Share of unique customers who placed more than one valid order (canceled and unavailable
+      orders do not count), attributed to the period of their first order (cohort view).
+      The denominator is every customer acquired in that period. 0 to 1.
     type: ratio
     type_params:
       numerator: repeat_customers
-      denominator: customer_count
+      denominator: new_customer_count
 
   # ---------------------------------------------------------------- useful extras
   - name: valid_order_count
@@ -93,9 +94,11 @@ metrics:
     type_params:
       measure: payment_amount
 
-  - name: customer_count
-    label: Customer count
-    description: Unique customers (people, not orders), by first-order period.
+  - name: new_customer_count
+    label: New customer count
+    description: >
+      Unique customers (people, not orders) whose first order falls in the period; sliced by
+      time it counts customers acquired in that period, not active customers.
     type: simple
     type_params:
       measure: customers

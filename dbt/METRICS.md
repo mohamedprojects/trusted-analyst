@@ -25,7 +25,7 @@ All money is Brazilian reais (BRL).
 | `on_time_delivery_rate` | Share of delivered orders that arrived on time (0 to 1) | distinct on-time orders / distinct delivered orders | delivered orders only; undelivered orders are in neither side |
 | `average_review_score` | Mean star rating (1 to 5) | `avg(review_score)` over `fct_reviews` | all reviews, one row per (review_id, order_id); every order status |
 | `freight_ratio` | Freight as a fraction of merchandise value | `sum(freight_value)` / `gmv` | valid orders only |
-| `repeat_customer_rate` | Share of customers with more than one order (0 to 1) | customers with `order_count > 1` / customers | all customers; any order status counts toward `order_count`; time axis = **first order date** (cohort view) |
+| `repeat_customer_rate` | Share of customers with more than one **valid** order (0 to 1) | customers with `valid_order_count > 1` (`is_repeat_customer`) / `new_customer_count` | denominator is every customer, including those whose only orders were canceled/unavailable; time axis = **first order date** (cohort view) |
 
 Notes that bite:
 
@@ -43,14 +43,14 @@ Notes that bite:
   payment type), not by seller or category (an order can have many of each). Use SQL on marts for
   those.
 * `repeat_customer_rate` by month answers "of customers acquired in that month, how many have
-  ordered again". It is not "share of that month's orders that came from repeat customers".
+  ordered again" (valid orders only). It is not "share of that month's orders that came from repeat customers".
 * Sample-data caveat: on the committed synthetic sample the numbers are plausible but not real
   Olist numbers.
 
 ## Extra metrics
 
 `valid_order_count`, `payment_value_total` (sum of `fct_payments.payment_value`, any order status;
-differs from GMV because it includes freight, vouchers and invalid orders), `customer_count`,
+differs from GMV because it includes freight, vouchers and invalid orders), `new_customer_count`,
 `review_count`. Building blocks used inside ratios: `valid_freight`, `valid_order_lines`,
 `valid_orders_with_items`, `delivered_orders`, `on_time_orders`, `repeat_customers`.
 
@@ -79,7 +79,7 @@ The contract dimension names map to MetricFlow's entity-qualified names. Use the
 |---|---|
 | `order_count`, `valid_order_count` | `product_category`, `seller_*` (fan-out) |
 | `average_review_score`, `review_count` | `product_category`, `seller_*` (fan-out) |
-| `repeat_customer_rate`, `customer_count` | everything except customer state/city and time |
+| `repeat_customer_rate`, `new_customer_count` | everything except customer state/city and time |
 
 MetricFlow also lists multi-hop duplicates such as `order__customer__customer_state`; prefer the
 names in the table above.
@@ -87,7 +87,7 @@ names in the table above.
 ## Running MetricFlow locally
 
 ```bash
-export POSTGRES_PORT=5432            # defaults match docker-compose; override if needed
+export POSTGRES_PORT=5433            # default matches docker-compose; override if needed
 cd dbt && export DBT_PROFILES_DIR=.
 export PYTHONUTF8=1 PYTHONIOENCODING=utf-8   # needed on Windows: the CLI spinner prints emoji
 uv run dbt parse --project-dir . --profiles-dir .     # writes target/semantic_manifest.json

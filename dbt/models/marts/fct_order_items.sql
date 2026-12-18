@@ -1,3 +1,9 @@
+with items as (
+
+    select * from {{ ref('int_order_items__enriched') }}
+
+)
+
 select
     order_item_key,
     order_id,
@@ -13,4 +19,4 @@ select
     is_valid_order,
     is_delivered,
     is_delivered_on_time
-from {{ ref('int_order_items__enriched') }}
+from items

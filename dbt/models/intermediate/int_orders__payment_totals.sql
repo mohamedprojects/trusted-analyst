@@ -21,7 +21,6 @@ totals as (
 
     select
         order_id,
-        count(*) as payment_count,
         sum(payment_value) as payment_value
     from payments
     group by order_id
@@ -30,7 +29,6 @@ totals as (
 
 select
     totals.order_id,
-    totals.payment_count,
     totals.payment_value,
     ranked.payment_type as primary_payment_type
 from totals

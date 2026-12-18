@@ -1,3 +1,9 @@
+with orders as (
+
+    select * from {{ ref('int_orders__enriched') }}
+
+)
+
 select
     order_id,
     customer_key,
@@ -21,4 +27,4 @@ select
     -- extras beyond the contract
     is_valid_order,
     primary_payment_type
-from {{ ref('int_orders__enriched') }}
+from orders

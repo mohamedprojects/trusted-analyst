@@ -6,7 +6,7 @@ trusted_analyst:
     dev:
       type: postgres
       host: "{{ env_var('POSTGRES_HOST', 'localhost') }}"
-      port: "{{ env_var('POSTGRES_PORT', '5432') | as_number }}"
+      port: "{{ env_var('POSTGRES_PORT', '5433') | as_number }}"
       user: "{{ env_var('POSTGRES_USER', 'ta_admin') }}"
       password: "{{ env_var('POSTGRES_PASSWORD', 'change-me') }}"
       dbname: "{{ env_var('POSTGRES_DB', 'trusted_analyst') }}"

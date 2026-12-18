@@ -13,8 +13,6 @@ models:
         description: Sum of line prices in BRL (no freight).
       - name: freight_value
         description: Sum of line freight in BRL.
-      - name: seller_count
-        description: Distinct sellers fulfilling the order.
 
   - name: int_orders__payment_totals
     description: Payments rolled up to one row per order that has at least one payment.
@@ -22,8 +20,6 @@ models:
       - name: order_id
         description: Order id (one row per order with payments).
         data_tests: [unique, not_null]
-      - name: payment_count
-        description: Number of payment rows.
       - name: payment_value
         description: Total paid in BRL across all payments.
       - name: primary_payment_type
@@ -65,8 +61,6 @@ models:
         description: Sum of freight in BRL; 0 when no lines.
       - name: payment_value
         description: Total paid in BRL; 0 when no payments.
-      - name: payment_count
-        description: Number of payments.
       - name: primary_payment_type
         description: Largest payment type; null when the order has no payments.
       - name: order_value

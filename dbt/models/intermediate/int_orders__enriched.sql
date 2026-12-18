@@ -40,7 +40,6 @@ joined as (
         coalesce(item_totals.items_value, 0) as items_value,
         coalesce(item_totals.freight_value, 0) as freight_value,
         coalesce(payment_totals.payment_value, 0) as payment_value,
-        coalesce(payment_totals.payment_count, 0) as payment_count,
         payment_totals.primary_payment_type
     from orders
     left join customers
@@ -71,8 +70,11 @@ select
     *,
     -- null (not false) while an order is undelivered: "not on time" would be a lie
     case
-        when is_delivered and order_estimated_delivery_at is not null
-            then order_delivered_customer_at::date <= order_estimated_delivery_at::date
+        when is_delivered
+            then coalesce(
+                order_delivered_customer_at::date <= order_estimated_delivery_at::date,
+                false
+            )
     end as is_delivered_on_time,
     case
         when is_delivered

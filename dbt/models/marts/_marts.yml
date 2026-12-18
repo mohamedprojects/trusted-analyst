@@ -241,10 +241,17 @@ models:
         description: Date of the customer's most recent order.
         data_tests: [not_null]
       - name: order_count
-        description: Number of orders placed, any status.
+        description: Number of orders placed, any status (canceled and unavailable included).
         data_tests: [not_null]
+      - name: valid_order_count
+        description: >
+          Extra column. Orders placed excluding canceled and unavailable (the same "valid order"
+          definition as GMV).
+        data_tests: [not_null, non_negative]
       - name: is_repeat_customer
-        description: True when the customer placed more than one order (order_count > 1).
+        description: >
+          True when the customer placed more than one valid order (valid_order_count > 1);
+          canceled and unavailable orders do not make a customer a repeat customer.
         data_tests: [not_null]
 
   - name: dim_sellers

@@ -137,3 +137,6 @@ def test_analyst_role_script_enforces_the_guardrails() -> None:
     assert "grant select on all tables in schema marts" in script
     assert "alter default privileges" in script
     assert not re.search(r"grant\s+(insert|update|delete|all)", script, re.IGNORECASE)
+    assert "revoke connect, temporary on database" in script
+    assert "change-me" not in script, "no password fallback in SQL: the settings supply it"
+    assert "must be set" in script
