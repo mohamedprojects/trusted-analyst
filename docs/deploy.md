@@ -14,8 +14,15 @@ sudo usermod -aG docker "$USER"   # log out and back in
 git clone <repo-url> trusted-analyst && cd trusted-analyst
 ```
 
-Open only 22 (SSH) and 443/80 (reverse proxy) to the internet. Do not publish 5432, 3000 or
-8000 publicly; put the UI behind a reverse proxy (Caddy or nginx) with TLS and basic auth or SSO.
+Open only 22 (SSH) and 443/80 (reverse proxy) to the internet. The compose file publishes every
+port on `127.0.0.1` only (Postgres 5432, Langfuse 3000, api 8000, ui 8501). Keep it that way: ports
+that Docker publishes on `0.0.0.0` bypass `ufw` and the host firewall rules, so a firewall alone does
+not protect them. Expose the UI only through a reverse proxy (Caddy or nginx on the same host, proxying
+to `127.0.0.1:8501`) with TLS and basic auth or SSO, and reach Langfuse through an SSH tunnel or the
+same kind of proxy. The api and ui containers receive an explicit list of variables, not your whole
+`.env`; admin database credentials stay out of them.
+
+The nightly eval is opt-in: set the repo variable `NIGHTLY_EVAL=true` to enable the schedule.
 
 ## 2. Configure secrets (never commit them)
 

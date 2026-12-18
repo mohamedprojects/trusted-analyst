@@ -57,7 +57,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-ta_admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
@@ -74,7 +74,7 @@ services:
     profiles: [observability]
     depends_on: *langfuse-depends
     ports:
-      - "${LANGFUSE_PORT:-3000}:3000"
+      - "127.0.0.1:${LANGFUSE_PORT:-3000}:3000"
     environment:
       <<: *langfuse-env
       HOSTNAME: 0.0.0.0  # bind all interfaces so the in-container healthcheck can reach it
@@ -160,7 +160,7 @@ services:
     restart: unless-stopped
 
   langfuse-minio:
-    image: cgr.dev/chainguard/minio:latest
+    image: cgr.dev/chainguard/minio@sha256:2ef0154c31a4a98c80a338a39776e8797c13068bcfd9313fa77b8de95584fae5
     profiles: [observability]
     entrypoint: sh
     # create the bucket up front, then serve
@@ -184,18 +184,38 @@ services:
       dockerfile: docker/app.Dockerfile
     profiles: [app]
     command: ["uvicorn", "trusted_analyst.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
-    env_file:
-      - path: .env
-        required: false
+    # Explicit list on purpose: no env_file, so admin credentials (POSTGRES_USER/PASSWORD,
+    # Langfuse infra passwords) never reach the app container.
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-trusted_analyst}
+      ANALYST_RO_USER: ${ANALYST_RO_USER:-analyst_ro}
+      ANALYST_RO_PASSWORD: ${ANALYST_RO_PASSWORD:-change-me-too}
+      LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+      LLM_MODEL_DEFAULT: ${LLM_MODEL_DEFAULT:-claude-sonnet-5-5}
+      LLM_MODEL_FAST: ${LLM_MODEL_FAST:-claude-haiku-5-5}
+      LLM_MODEL_JUDGE: ${LLM_MODEL_JUDGE:-claude-opus-5-5}
+      LLM_FAKE_FIXTURES_DIR: ${LLM_FAKE_FIXTURES_DIR:-tests/fixtures/llm}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-3}
+      LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-60}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_COMPAT_BASE_URL: ${OPENAI_COMPAT_BASE_URL:-https://openrouter.ai/api/v1}
+      OPENAI_COMPAT_API_KEY: ${OPENAI_COMPAT_API_KEY:-}
+      AGENT_PROMPT_VERSION: ${AGENT_PROMPT_VERSION:-v1}
+      AGENT_MAX_TOOL_CALLS: ${AGENT_MAX_TOOL_CALLS:-12}
+      AGENT_MAX_TOKENS_PER_QUESTION: ${AGENT_MAX_TOKENS_PER_QUESTION:-60000}
+      AGENT_SQL_REPAIR_RETRIES: ${AGENT_SQL_REPAIR_RETRIES:-2}
+      SQL_ROW_LIMIT: ${SQL_ROW_LIMIT:-1000}
+      SQL_STATEMENT_TIMEOUT_S: ${SQL_STATEMENT_TIMEOUT_S:-10}
       LANGFUSE_HOST: http://langfuse-web:3000
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-local-dev}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-local-dev}
     depends_on:
       postgres:
         condition: service_healthy
     ports:
-      - "${API_PORT:-8000}:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 10s
@@ -210,16 +230,13 @@ services:
       dockerfile: docker/app.Dockerfile
     profiles: [app]
     command: ["streamlit", "run", "ui/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
-    env_file:
-      - path: .env
-        required: false
     environment:
       API_URL: http://api:8000
     depends_on:
       api:
         condition: service_healthy
     ports:
-      - "${UI_PORT:-8501}:8501"
+      - "127.0.0.1:${UI_PORT:-8501}:8501"
     restart: unless-stopped
 
 volumes:
