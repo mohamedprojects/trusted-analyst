@@ -322,8 +322,7 @@ def test_tracer_created_inside_another_tracers_span_is_its_own_root() -> None:
 
 
 def test_trace_attributes_set_once_with_expected_args(monkeypatch: pytest.MonkeyPatch) -> None:
-    import langfuse
-
+    langfuse = pytest.importorskip("langfuse")
     calls: list[dict[str, Any]] = []
 
     @contextmanager
@@ -358,3 +357,30 @@ def test_reserved_metadata_keys_win() -> None:
     meta = client.observations[0].open_kwargs["metadata"]
     assert meta["kind"] == "tool"
     assert meta["prompt_version"] == "v1"
+
+
+def test_nested_tracer_does_not_touch_outer_root_attributes() -> None:
+    """Real SDK + in-memory exporter (no server): trace attrs stay on their own root."""
+    pytest.importorskip("langfuse")
+    from langfuse import Langfuse
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    client = Langfuse(
+        public_key="pk-test",
+        secret_key="sk-test",
+        host="http://127.0.0.1:9",
+        span_exporter=exporter,
+    )
+    outer = LangfuseTracer(client, prompt_version="v1")
+    inner = LangfuseTracer(client, prompt_version="v1")
+    with outer.span("outer_ask", kind=SpanKind.AGENT), inner.span("inner_ask", kind=SpanKind.AGENT):
+        pass
+    client.flush()
+    spans = {s.name: s for s in exporter.get_finished_spans()}
+    assert spans["outer_ask"].attributes is not None
+    assert spans["inner_ask"].attributes is not None
+    assert spans["outer_ask"].attributes.get("langfuse.trace.name") == "outer_ask"
+    assert spans["inner_ask"].attributes.get("langfuse.trace.name") == "inner_ask"
+    assert spans["outer_ask"].context.trace_id == int(outer.trace_id, 16)
+    assert spans["inner_ask"].context.trace_id == int(inner.trace_id, 16)

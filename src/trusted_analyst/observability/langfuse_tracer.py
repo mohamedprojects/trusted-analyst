@@ -38,6 +38,10 @@ _AS_TYPE: Final[Mapping[SpanKind, str]] = {
 }
 
 
+# Trace ids that have an open span in the current context (shared by all tracer instances).
+_open_traces: ContextVar[frozenset[str]] = ContextVar("ta_open_traces", default=frozenset())
+
+
 def _safe_error(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"[:_MAX_ERROR_CHARS]
 
@@ -140,9 +144,6 @@ class LangfuseTracer:
         self._client = client
         self._prompt_version = prompt_version
         self._trace_id: str = self._new_trace_id()
-        # Per-instance state: a tracer created inside another tracer's open span must still
-        # start its own trace, so nesting depth cannot be shared across instances.
-        self._depth: ContextVar[int] = ContextVar("ta_trace_depth", default=0)
         self._trace_attrs_set = False
 
     def _new_trace_id(self) -> str:
@@ -172,7 +173,9 @@ class LangfuseTracer:
         meta["kind"] = str(kind)
         if self._prompt_version:
             meta["prompt_version"] = self._prompt_version
-        is_root = self._depth.get() == 0
+        # root = no span of THIS trace is open in the current context; a tracer created inside
+        # another tracer's span therefore still starts its own trace.
+        is_root = self._trace_id not in _open_traces.get()
 
         stack = ExitStack()
         wrapper: Span
@@ -185,7 +188,7 @@ class LangfuseTracer:
             stack.close()
             wrapper = _NullSpan(self._trace_id)
 
-        token = self._depth.set(self._depth.get() + 1) if opened else None
+        token = _open_traces.set(_open_traces.get() | {self._trace_id}) if opened else None
         try:
             yield wrapper
         except BaseException as exc:
@@ -193,7 +196,7 @@ class LangfuseTracer:
             raise
         finally:
             if token is not None:
-                self._depth.reset(token)
+                _open_traces.reset(token)
             try:
                 stack.close()
             except Exception as exc:
@@ -216,12 +219,14 @@ class LangfuseTracer:
         }
         if is_root:
             kwargs["trace_context"] = {"trace_id": self._trace_id}
-            if not self._trace_attrs_set:
-                propagated = self._propagated(name, meta)
-                if propagated is not None:
-                    stack.enter_context(propagated)
-                self._trace_attrs_set = True
         observation = stack.enter_context(self._client.start_as_current_observation(**kwargs))
+        if is_root and not self._trace_attrs_set:
+            # After opening: propagate_attributes writes onto the *current* span, which must be
+            # this tracer's new root and not an outer tracer's span.
+            self._trace_attrs_set = True
+            propagated = self._propagated(name, meta)
+            if propagated is not None:
+                stack.enter_context(propagated)
         return _LangfuseSpan(observation, self._trace_id, self._prompt_version)
 
     def _propagated(self, name: str, meta: Mapping[str, Any]) -> Any:
