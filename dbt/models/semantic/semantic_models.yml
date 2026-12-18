@@ -1,0 +1,226 @@
+version: 2
+
+# Semantic models over the marts. Join rules MetricFlow enforces: a metric can be sliced only by
+# dimensions reachable through many-to-one joins from the semantic model holding its measures.
+#   order_items --order--> orders      (order status, customer state/city, payment type)
+#   order_items --product--> products  (product category)
+#   order_items --seller--> sellers    (seller state/city/id)
+#   payments / reviews --order--> orders
+#   orders --customer--> customers
+# Order-level facts (order_count) cannot be sliced by seller or category: an order can have
+# several of each (fan-out), so those slices live on the order-item grain.
+
+semantic_models:
+  - name: order_items
+    description: >
+      Order lines (grain: one row per order line). Home of the revenue-style measures so they can
+      be sliced by seller and product category. All measures count valid orders only
+      (not canceled/unavailable) unless the measure name says otherwise.
+    model: ref('fct_order_items')
+    defaults:
+      agg_time_dimension: order_date
+    entities:
+      - name: order_item
+        type: primary
+        expr: order_item_key
+      - name: order
+        type: foreign
+        expr: order_id
+      - name: product
+        type: foreign
+        expr: product_id
+      - name: seller
+        type: foreign
+        expr: seller_id
+    dimensions:
+      - name: order_date
+        type: time
+        type_params:
+          time_granularity: day
+    measures:
+      - name: valid_item_revenue
+        description: Sum of line prices (BRL, excl. freight) on valid orders.
+        agg: sum
+        expr: case when is_valid_order then price else 0 end
+      - name: valid_item_freight
+        description: Sum of line freight (BRL) on valid orders.
+        agg: sum
+        expr: case when is_valid_order then freight_value else 0 end
+      - name: valid_order_lines
+        description: Number of order lines on valid orders.
+        agg: sum
+        expr: case when is_valid_order then 1 else 0 end
+      - name: valid_orders_with_items
+        description: Distinct valid orders that have at least one line.
+        agg: count_distinct
+        expr: case when is_valid_order then order_id end
+      - name: delivered_orders
+        description: Distinct delivered orders that have at least one line.
+        agg: count_distinct
+        expr: case when is_delivered then order_id end
+      - name: on_time_orders
+        description: Distinct delivered orders that arrived on or before the estimated date.
+        agg: count_distinct
+        expr: case when is_delivered_on_time then order_id end
+
+  - name: orders
+    description: >
+      Orders (grain: one row per order, any status). Home of order counts and order-level
+      dimensions (status, customer location, primary payment type).
+    model: ref('fct_orders')
+    defaults:
+      agg_time_dimension: order_date
+    entities:
+      - name: order
+        type: primary
+        expr: order_id
+      - name: customer
+        type: foreign
+        expr: customer_key
+    dimensions:
+      - name: order_date
+        type: time
+        type_params:
+          time_granularity: day
+      - name: order_status
+        type: categorical
+        description: Order lifecycle status.
+      - name: customer_state
+        type: categorical
+        description: Customer state (UF).
+      - name: customer_city
+        type: categorical
+        description: Customer city (lowercase).
+      - name: payment_type
+        type: categorical
+        expr: primary_payment_type
+        description: Payment method carrying the largest share of the order.
+    measures:
+      - name: orders
+        description: Orders in any status.
+        agg: sum
+        expr: "1"
+      - name: valid_orders
+        description: Orders excluding canceled and unavailable.
+        agg: sum
+        expr: case when is_valid_order then 1 else 0 end
+
+  - name: payments
+    description: "Payments (grain: one row per payment of an order)."
+    model: ref('fct_payments')
+    defaults:
+      agg_time_dimension: order_date
+    entities:
+      - name: payment
+        type: primary
+        expr: payment_key
+      - name: order
+        type: foreign
+        expr: order_id
+    dimensions:
+      - name: order_date
+        type: time
+        type_params:
+          time_granularity: day
+      - name: payment_type
+        type: categorical
+        description: Payment method of this individual payment.
+    measures:
+      - name: payment_amount
+        description: Sum of payment values in BRL (all orders, any status).
+        agg: sum
+        expr: payment_value
+
+  - name: reviews
+    description: "Customer reviews (grain: one row per review per order)."
+    model: ref('fct_reviews')
+    defaults:
+      agg_time_dimension: order_date
+    entities:
+      - name: review
+        type: primary
+        expr: review_key
+      - name: order
+        type: foreign
+        expr: order_id
+    dimensions:
+      - name: order_date
+        type: time
+        type_params:
+          time_granularity: day
+    measures:
+      - name: review_score_avg
+        description: Mean review score (1-5).
+        agg: average
+        expr: review_score
+      - name: review_rows
+        description: Number of reviews.
+        agg: sum
+        expr: "1"
+
+  - name: customers
+    description: >
+      Unique customers (grain: one row per person). Time dimension is the first order date, so
+      customer metrics are cohort-style: customers acquired in the period.
+    model: ref('dim_customers')
+    defaults:
+      agg_time_dimension: first_order_date
+    entities:
+      - name: customer
+        type: primary
+        expr: customer_key
+    dimensions:
+      - name: first_order_date
+        type: time
+        type_params:
+          time_granularity: day
+      - name: customer_state
+        type: categorical
+        description: State (UF) on the customer's most recent order.
+      - name: customer_city
+        type: categorical
+        description: City on the customer's most recent order.
+    measures:
+      - name: customers
+        description: Unique customers.
+        agg: sum
+        expr: "1"
+      - name: repeat_customers
+        description: Customers with more than one order.
+        agg: sum
+        expr: case when is_repeat_customer then 1 else 0 end
+
+  - name: products
+    description: Products (dimension-only semantic model, joined from order items).
+    model: ref('dim_products')
+    entities:
+      - name: product
+        type: primary
+        expr: product_id
+    dimensions:
+      - name: product_category
+        type: categorical
+        expr: product_category_name_english
+        description: English product category name ('unknown' when the product has none).
+      - name: product_category_pt
+        type: categorical
+        expr: product_category_name
+        description: Portuguese product category name.
+
+  - name: sellers
+    description: Sellers (dimension-only semantic model, joined from order items).
+    model: ref('dim_sellers')
+    entities:
+      - name: seller
+        type: primary
+        expr: seller_id
+    dimensions:
+      - name: seller_id
+        type: categorical
+        description: Seller identifier.
+      - name: seller_state
+        type: categorical
+        description: Seller state (UF).
+      - name: seller_city
+        type: categorical
+        description: Seller city (lowercase).
