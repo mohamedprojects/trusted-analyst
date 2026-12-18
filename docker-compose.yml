@@ -1,14 +1,63 @@
-# Minimal Phase 0 compose. platform-engineer extends it (Langfuse, api, ui, init scripts).
+# TrustedAnalyst stack.
+#   docker compose up -d --wait                          -> postgres only
+#   docker compose --profile observability up -d --wait  -> + Langfuse (what `make up` does)
+#   docker compose --profile app --profile observability up -d --build -> + api + ui (deploy)
+# All values have local-dev defaults; override them through a `.env` file (see .env.example).
+
+x-langfuse-env: &langfuse-env
+  DATABASE_URL: postgresql://langfuse:${LANGFUSE_DB_PASSWORD:-langfuse}@langfuse-db:5432/langfuse
+  SALT: ${LANGFUSE_SALT:-local-dev-salt-change-me}
+  # 32 bytes as 64 hex chars. The default is for local dev only; generate one for any shared host:
+  #   openssl rand -hex 32
+  ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
+  NEXTAUTH_URL: ${LANGFUSE_HOST:-http://localhost:3000}
+  NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-local-dev-nextauth-secret-change-me}
+  TELEMETRY_ENABLED: "false"
+  CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
+  CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+  CLICKHOUSE_USER: clickhouse
+  CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-clickhouse}
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  LANGFUSE_USE_AZURE_BLOB: "false"
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_PASSWORD:-miniosecret}
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+  LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+  LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_PASSWORD:-miniosecret}
+  LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+  REDIS_HOST: langfuse-redis
+  REDIS_PORT: "6379"
+  REDIS_AUTH: ${LANGFUSE_REDIS_PASSWORD:-redissecret}
+  REDIS_TLS_ENABLED: "false"
+
+x-langfuse-depends: &langfuse-depends
+  langfuse-db:
+    condition: service_healthy
+  langfuse-clickhouse:
+    condition: service_healthy
+  langfuse-redis:
+    condition: service_healthy
+  langfuse-minio:
+    condition: service_healthy
+
 services:
+  # ------------------------------------------------------------------ warehouse
   postgres:
     image: postgres:16
-    container_name: ta-postgres
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-trusted_analyst}
       POSTGRES_USER: ${POSTGRES_USER:-ta_admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
@@ -17,6 +66,182 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------ Langfuse (profile: observability)
+  langfuse-web:
+    image: langfuse/langfuse:${LANGFUSE_VERSION:-4}
+    profiles: [observability]
+    depends_on: *langfuse-depends
+    ports:
+      - "127.0.0.1:${LANGFUSE_PORT:-3000}:3000"
+    environment:
+      <<: *langfuse-env
+      HOSTNAME: 0.0.0.0  # bind all interfaces so the in-container healthcheck can reach it
+      # Headless first-run bootstrap: creates org, project, API keys and an admin user once.
+      # Put the same two keys in .env as LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY.
+      LANGFUSE_INIT_ORG_ID: trusted-analyst
+      LANGFUSE_INIT_ORG_NAME: TrustedAnalyst
+      LANGFUSE_INIT_PROJECT_ID: trusted-analyst
+      LANGFUSE_INIT_PROJECT_NAME: trusted-analyst
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-local-dev}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-local-dev}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-admin@example.com}
+      LANGFUSE_INIT_USER_NAME: admin
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:-change-me-local}
+    healthcheck:
+      # the image ships busybox wget, not curl
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/public/health >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  langfuse-worker:
+    image: langfuse/langfuse-worker:${LANGFUSE_VERSION:-4}
+    profiles: [observability]
+    # Start after the web container: it owns the ClickHouse migrations. Two containers
+    # migrating at once leaves the schema "dirty" and web crash-loops.
+    depends_on:
+      <<: *langfuse-depends
+      langfuse-web:
+        condition: service_healthy
+    environment:
+      <<: *langfuse-env
+      LANGFUSE_AUTO_CLICKHOUSE_MIGRATION_DISABLED: "true"
+    restart: unless-stopped
+
+  langfuse-db:
+    image: postgres:16
+    profiles: [observability]
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: ${LANGFUSE_DB_PASSWORD:-langfuse}
+      POSTGRES_DB: langfuse
+    volumes:
+      - langfuse_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  langfuse-clickhouse:
+    image: clickhouse/clickhouse-server:26.3
+    profiles: [observability]
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-clickhouse}
+    volumes:
+      - langfuse_clickhouse_data:/var/lib/clickhouse
+      - langfuse_clickhouse_logs:/var/log/clickhouse-server
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  langfuse-redis:
+    image: redis:7
+    profiles: [observability]
+    command: ["--requirepass", "${LANGFUSE_REDIS_PASSWORD:-redissecret}", "--maxmemory-policy", "noeviction"]
+    environment:
+      REDIS_AUTH: ${LANGFUSE_REDIS_PASSWORD:-redissecret}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a $${REDIS_AUTH} ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  langfuse-minio:
+    image: cgr.dev/chainguard/minio@sha256:2ef0154c31a4a98c80a338a39776e8797c13068bcfd9313fa77b8de95584fae5
+    profiles: [observability]
+    entrypoint: sh
+    # create the bucket up front, then serve
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: ${LANGFUSE_MINIO_PASSWORD:-miniosecret}
+    volumes:
+      - langfuse_minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "mc ready local || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------ app (profile: app; used by the deploy runbook)
+  api:
+    build:
+      context: .
+      dockerfile: docker/app.Dockerfile
+    profiles: [app]
+    command: ["uvicorn", "trusted_analyst.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    # Explicit list on purpose: no env_file, so admin credentials (POSTGRES_USER/PASSWORD,
+    # Langfuse infra passwords) never reach the app container.
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-trusted_analyst}
+      ANALYST_RO_USER: ${ANALYST_RO_USER:-analyst_ro}
+      ANALYST_RO_PASSWORD: ${ANALYST_RO_PASSWORD:-change-me-too}
+      LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+      LLM_MODEL_DEFAULT: ${LLM_MODEL_DEFAULT:-claude-sonnet-5-5}
+      LLM_MODEL_FAST: ${LLM_MODEL_FAST:-claude-haiku-5-5}
+      LLM_MODEL_JUDGE: ${LLM_MODEL_JUDGE:-claude-opus-5-5}
+      LLM_FAKE_FIXTURES_DIR: ${LLM_FAKE_FIXTURES_DIR:-tests/fixtures/llm}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-3}
+      LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-60}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_COMPAT_BASE_URL: ${OPENAI_COMPAT_BASE_URL:-https://openrouter.ai/api/v1}
+      OPENAI_COMPAT_API_KEY: ${OPENAI_COMPAT_API_KEY:-}
+      AGENT_PROMPT_VERSION: ${AGENT_PROMPT_VERSION:-v1}
+      AGENT_MAX_TOOL_CALLS: ${AGENT_MAX_TOOL_CALLS:-12}
+      AGENT_MAX_TOKENS_PER_QUESTION: ${AGENT_MAX_TOKENS_PER_QUESTION:-60000}
+      AGENT_SQL_REPAIR_RETRIES: ${AGENT_SQL_REPAIR_RETRIES:-2}
+      SQL_ROW_LIMIT: ${SQL_ROW_LIMIT:-1000}
+      SQL_STATEMENT_TIMEOUT_S: ${SQL_STATEMENT_TIMEOUT_S:-10}
+      LANGFUSE_HOST: http://langfuse-web:3000
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-local-dev}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-local-dev}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  ui:
+    build:
+      context: .
+      dockerfile: docker/app.Dockerfile
+    profiles: [app]
+    command: ["streamlit", "run", "ui/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+    environment:
+      API_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${UI_PORT:-8501}:8501"
+    restart: unless-stopped
 
 volumes:
   pgdata:
+  langfuse_db:
+  langfuse_clickhouse_data:
+  langfuse_clickhouse_logs:
+  langfuse_minio_data:
