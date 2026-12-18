@@ -106,3 +106,4 @@ branch = true
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
+fail_under = 80  # brief §11: coverage ≥ 80% on src/

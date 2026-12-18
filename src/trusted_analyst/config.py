@@ -63,7 +63,8 @@ class Settings(BaseSettings):
 
     @property
     def tracing_enabled(self) -> bool:
-        return self.langfuse_public_key is not None and self.langfuse_secret_key is not None
+        keys = (self.langfuse_public_key, self.langfuse_secret_key)
+        return all(k is not None and k.get_secret_value().strip() for k in keys)
 
 
 @lru_cache(maxsize=1)

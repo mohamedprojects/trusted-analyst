@@ -117,3 +117,12 @@ def test_settings_defaults_need_no_secrets(monkeypatch: pytest.MonkeyPatch) -> N
     assert s.llm_provider is LLMProvider.FAKE
     assert s.llm_model_default == "claude-sonnet-5-5"
     assert not s.tracing_enabled
+
+
+def test_empty_langfuse_keys_do_not_enable_tracing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "  ")
+    assert not Settings(_env_file=None).tracing_enabled  # type: ignore[call-arg]
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-x")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-x")
+    assert Settings(_env_file=None).tracing_enabled  # type: ignore[call-arg]
