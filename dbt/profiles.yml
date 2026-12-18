@@ -1,0 +1,15 @@
+# Connection settings come from the same env vars as the rest of the project
+# (.env.example); the defaults match docker-compose.yml. No secrets live here.
+trusted_analyst:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('POSTGRES_HOST', 'localhost') }}"
+      port: "{{ env_var('POSTGRES_PORT', '5432') | as_number }}"
+      user: "{{ env_var('POSTGRES_USER', 'ta_admin') }}"
+      password: "{{ env_var('POSTGRES_PASSWORD', 'change-me') }}"
+      dbname: "{{ env_var('POSTGRES_DB', 'trusted_analyst') }}"
+      schema: staging
+      threads: 4
+      connect_timeout: 10

@@ -1,0 +1,30 @@
+version: 2
+
+sources:
+  - name: raw
+    description: >
+      Olist Brazilian E-Commerce CSVs exactly as loaded by the Dagster ingestion assets
+      (`uv run python -m ingestion.run`). Every column is `text`; typing happens in staging.
+      Each table also carries `_loaded_at`, the load timestamp.
+    schema: raw
+    tables:
+      - name: orders
+        description: One row per order (olist_orders_dataset.csv).
+      - name: order_items
+        description: One row per order line (olist_order_items_dataset.csv).
+      - name: order_payments
+        description: One row per payment of an order (olist_order_payments_dataset.csv).
+      - name: order_reviews
+        description: One row per review (olist_order_reviews_dataset.csv). `review_id` is not unique.
+      - name: customers
+        description: >
+          One row per order's customer record (olist_customers_dataset.csv). `customer_id` is per
+          order; the person is `customer_unique_id`.
+      - name: sellers
+        description: One row per seller (olist_sellers_dataset.csv).
+      - name: products
+        description: One row per product (olist_products_dataset.csv).
+      - name: geolocation
+        description: Zip-prefix to lat/lng lookup, many rows per prefix (olist_geolocation_dataset.csv).
+      - name: product_category_name_translation
+        description: Portuguese to English product category names.

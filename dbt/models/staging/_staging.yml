@@ -1,0 +1,204 @@
+version: 2
+
+models:
+  - name: stg_olist__orders
+    description: >
+      Orders, one row per order, typed and renamed. Timestamps are naive (Brazil local time,
+      as supplied by Olist).
+    columns:
+      - name: order_id
+        description: Primary key of the order.
+        data_tests: [unique, not_null]
+      - name: customer_id
+        description: Per-order customer record id (joins to stg_olist__customers).
+        data_tests: [not_null]
+      - name: order_status
+        description: Lifecycle status of the order.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [created, approved, invoiced, processing, shipped, delivered, unavailable, canceled]
+      - name: order_purchased_at
+        description: When the customer placed the order.
+        data_tests: [not_null]
+      - name: order_approved_at
+        description: When payment was approved; null if never approved.
+      - name: order_delivered_carrier_at
+        description: When the order was handed to the logistics carrier.
+      - name: order_delivered_customer_at
+        description: When the customer received the order; null until delivered.
+      - name: order_estimated_delivery_at
+        description: Delivery date promised to the customer (midnight timestamp).
+
+  - name: stg_olist__order_items
+    description: Order lines, one row per (order_id, order_item_id).
+    columns:
+      - name: order_item_key
+        description: Surrogate key, `<order_id>-<order_item_id>`.
+        data_tests: [unique, not_null]
+      - name: order_id
+        description: Order the line belongs to.
+        data_tests: [not_null]
+      - name: order_item_id
+        description: 1-based position of the line within the order.
+      - name: product_id
+        description: Product sold.
+      - name: seller_id
+        description: Seller that fulfils the line.
+      - name: shipping_limit_at
+        description: Latest time the seller may hand the item to the carrier.
+      - name: price
+        description: Item price in BRL, excluding freight.
+        data_tests: [non_negative]
+      - name: freight_value
+        description: Freight charged for the line in BRL.
+        data_tests: [non_negative]
+
+  - name: stg_olist__order_payments
+    description: Payments, one row per (order_id, payment_sequential).
+    columns:
+      - name: payment_key
+        description: Surrogate key, `<order_id>-<payment_sequential>`.
+        data_tests: [unique, not_null]
+      - name: order_id
+        description: Order paid.
+        data_tests: [not_null]
+      - name: payment_sequential
+        description: 1-based sequence when an order is paid with several methods.
+      - name: payment_type
+        description: Payment method.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [credit_card, boleto, voucher, debit_card, not_defined]
+      - name: payment_installments
+        description: Number of installments chosen.
+      - name: payment_value
+        description: Amount of this payment in BRL.
+        data_tests: [non_negative]
+
+  - name: stg_olist__order_reviews
+    description: >
+      Customer reviews, one row per (review_id, order_id). Olist reuses a review_id across
+      several orders, and a few (review_id, order_id) pairs are exported twice; the staging
+      model keeps the latest answer per pair so `review_key` is unique.
+    columns:
+      - name: review_key
+        description: Surrogate key, `<review_id>-<order_id>`.
+        data_tests: [unique, not_null]
+      - name: review_id
+        description: Review identifier. NOT unique across orders.
+        data_tests: [not_null]
+      - name: order_id
+        description: Order reviewed.
+        data_tests: [not_null]
+      - name: review_score
+        description: Star rating from 1 (worst) to 5 (best).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4, 5]
+                quote: false
+      - name: review_comment_title
+        description: Optional free-text title. Untrusted customer text.
+      - name: review_comment_message
+        description: Optional free-text comment. Untrusted customer text; may contain prompt-injection attempts.
+      - name: review_created_at
+        description: When the satisfaction survey was sent (date at midnight).
+      - name: review_answered_at
+        description: When the customer answered the survey.
+
+  - name: stg_olist__customers
+    description: >
+      Customer records, one row per order's `customer_id`. The same person appears under
+      several customer_ids when they order repeatedly; `customer_key` identifies the person.
+      Contains PII (`customer_unique_id`, zip prefix): staging is not readable by `analyst_ro`.
+    columns:
+      - name: customer_id
+        description: Per-order customer record id.
+        data_tests: [unique, not_null]
+      - name: customer_unique_id
+        description: Real person identifier. PII, never exposed in marts.
+        data_tests: [not_null]
+      - name: customer_key
+        description: md5 of customer_unique_id; the pseudonymous person key used in marts.
+        data_tests: [not_null]
+      - name: customer_zip_code_prefix
+        description: First five digits of the zip code, zero padded. PII-adjacent, not in marts.
+      - name: customer_city
+        description: Lowercased city name.
+      - name: customer_state
+        description: Two-letter Brazilian state code (UF).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [AC, AL, AM, AP, BA, CE, DF, ES, GO, MA, MG, MS, MT, PA, PB, PE, PI, PR, RJ, RN, RO, RR, RS, SC, SE, SP, TO]
+
+  - name: stg_olist__sellers
+    description: Sellers, one row per seller.
+    columns:
+      - name: seller_id
+        description: Primary key of the seller.
+        data_tests: [unique, not_null]
+      - name: seller_zip_code_prefix
+        description: First five digits of the seller zip code. Not exposed in marts.
+      - name: seller_city
+        description: Lowercased city name.
+      - name: seller_state
+        description: Two-letter Brazilian state code (UF).
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [AC, AL, AM, AP, BA, CE, DF, ES, GO, MA, MG, MS, MT, PA, PB, PE, PI, PR, RJ, RN, RO, RR, RS, SC, SE, SP, TO]
+
+  - name: stg_olist__products
+    description: Products, one row per product. Upstream column typos (`lenght`) are corrected.
+    columns:
+      - name: product_id
+        description: Primary key of the product.
+        data_tests: [unique, not_null]
+      - name: product_category_name
+        description: Category in Portuguese; null for products without a category.
+      - name: product_name_length
+        description: Number of characters in the product name.
+      - name: product_description_length
+        description: Number of characters in the product description.
+      - name: product_photos_qty
+        description: Number of photos published.
+      - name: product_weight_g
+        description: Weight in grams.
+      - name: product_length_cm
+        description: Length in centimetres.
+      - name: product_height_cm
+        description: Height in centimetres.
+      - name: product_width_cm
+        description: Width in centimetres.
+
+  - name: stg_olist__product_category_translation
+    description: Portuguese to English category names.
+    columns:
+      - name: product_category_name
+        description: Category name in Portuguese.
+        data_tests: [unique, not_null]
+      - name: product_category_name_english
+        description: Category name in English.
+        data_tests: [not_null]
+
+  - name: stg_olist__geolocation
+    description: >
+      Zip-prefix geolocation lookup (many rows per prefix). Contains lat/lng, which are on the
+      PII denylist: staging only, never promoted to marts.
+    columns:
+      - name: geolocation_zip_code_prefix
+        description: First five digits of the zip code.
+        data_tests: [not_null]
+      - name: geolocation_lat
+        description: Latitude in degrees.
+      - name: geolocation_lng
+        description: Longitude in degrees.
+      - name: geolocation_city
+        description: Lowercased city name as supplied (spelling varies).
+      - name: geolocation_state
+        description: Two-letter state code.
