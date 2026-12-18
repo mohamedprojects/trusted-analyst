@@ -70,10 +70,12 @@ jobs:
       ANALYST_RO_USER: analyst_ro
       ANALYST_RO_PASSWORD: ci-password-ro
       PGPASSWORD: ci-password
-      KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
-      KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
       # secrets cannot be tested in `if:`, so expose "is it set" as plain strings
       HAS_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+      HAS_KAGGLE_KEY: ${{ secrets.KAGGLE_KEY != '' }}
+      # Committed synthetic dataset used when there are no Kaggle credentials (forks, fresh repos).
+      # Single place to change if the data-engineer moves it.
+      SAMPLE_DATA_DIR: ingestion/sample/data
     steps:
       - uses: actions/checkout@v4
       - name: Detect what exists yet
@@ -108,10 +110,21 @@ jobs:
           restore-keys: olist-raw-
       - name: Ingest
         if: steps.detect.outputs.dbt == 'true'
-        run: uv run python -m ingestion.run
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          if [ "$HAS_KAGGLE_KEY" != "true" ]; then
+            echo "::notice title=sample data::no Kaggle credentials; ingesting $SAMPLE_DATA_DIR"
+            export OLIST_DATA_DIR="$SAMPLE_DATA_DIR"
+            echo "OLIST_DATA_DIR=$SAMPLE_DATA_DIR" >> "$GITHUB_ENV"
+          fi
+          uv run python -m ingestion.run
       - name: dbt build
         if: steps.detect.outputs.dbt == 'true'
         run: uv run dbt build --project-dir dbt --profiles-dir dbt
+      # TODO(eval-engineer): compare against the committed baseline and fail on a >5 point
+      # accuracy regression.
       - name: Eval smoke
         if: steps.detect.outputs.dbt == 'true' && steps.detect.outputs.evals == 'true' && env.HAS_ANTHROPIC_KEY == 'true'
         env:
@@ -119,8 +132,8 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: uv run python -m evals.run --suite smoke
       - name: Eval smoke skipped
-        if: steps.detect.outputs.evals != 'true' || env.HAS_ANTHROPIC_KEY != 'true'
-        run: echo "::notice title=eval-smoke skipped::needs evals/run.py and the ANTHROPIC_API_KEY secret (absent on fork PRs)"
+        if: ${{ !(steps.detect.outputs.dbt == 'true' && steps.detect.outputs.evals == 'true' && env.HAS_ANTHROPIC_KEY == 'true') }}
+        run: echo "::notice title=eval-smoke skipped::needs dbt + ingestion, evals/run.py and the ANTHROPIC_API_KEY secret (absent on fork PRs)"
       - name: Upload eval reports
         if: always() && steps.detect.outputs.evals == 'true'
         uses: actions/upload-artifact@v4

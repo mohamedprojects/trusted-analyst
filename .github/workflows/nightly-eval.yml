@@ -20,6 +20,9 @@ env:
 jobs:
   eval:
     name: full eval
+    # CLAUDE.md cost discipline: the schedule is opt-in (repo variable NIGHTLY_EVAL=true);
+    # manual runs always go.
+    if: github.event_name == 'workflow_dispatch' || vars.NIGHTLY_EVAL == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     services:
@@ -45,9 +48,9 @@ jobs:
       ANALYST_RO_USER: analyst_ro
       ANALYST_RO_PASSWORD: ci-password-ro
       PGPASSWORD: ci-password
-      KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
-      KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
       HAS_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+      HAS_KAGGLE_KEY: ${{ secrets.KAGGLE_KEY != '' }}
+      SAMPLE_DATA_DIR: ingestion/sample/data
     steps:
       - uses: actions/checkout@v4
       - name: Detect what exists yet
@@ -83,10 +86,21 @@ jobs:
           restore-keys: olist-raw-
       - name: Ingest
         if: steps.detect.outputs.run == 'true'
-        run: uv run python -m ingestion.run
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          if [ "$HAS_KAGGLE_KEY" != "true" ]; then
+            echo "::notice title=sample data::no Kaggle credentials; ingesting $SAMPLE_DATA_DIR"
+            export OLIST_DATA_DIR="$SAMPLE_DATA_DIR"
+            echo "OLIST_DATA_DIR=$SAMPLE_DATA_DIR" >> "$GITHUB_ENV"
+          fi
+          uv run python -m ingestion.run
       - name: dbt build
         if: steps.detect.outputs.run == 'true'
         run: uv run dbt build --project-dir dbt --profiles-dir dbt
+      # TODO(eval-engineer): compare against the committed baseline and fail on a >5 point
+      # accuracy regression.
       - name: Eval
         if: steps.detect.outputs.run == 'true'
         env:
