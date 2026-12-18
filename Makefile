@@ -8,9 +8,15 @@ SHELL := /bin/sh
 COMPOSE        ?= docker compose
 COMPOSE_PROFILES_OBS := --profile observability
 LANGFUSE_URL   ?= http://localhost:3000
+# Export .env (when present) so dbt/dagster/compose see non-default values.
+-include .env
+export
+
+# Windows consoles default to cp1252 and crash dbt/mf on unicode output.
+UTF8           := PYTHONUTF8=1 PYTHONIOENCODING=utf-8
 LINT_DIRS      := $(wildcard src tests ingestion evals ui)
 
-.PHONY: check-app help install up down ps logs data dbt lint fmt test eval-smoke eval api ui demo
+.PHONY: semantic check-app help install up down ps logs data dbt lint fmt test eval-smoke eval api ui demo
 
 help: ## list targets
 	@echo "TrustedAnalyst targets:"
@@ -23,7 +29,7 @@ install: ## uv sync with every extra
 up: ## start postgres + Langfuse and wait until healthy
 	@echo ">> docker compose up -d --wait (postgres + langfuse)"
 	$(COMPOSE) $(COMPOSE_PROFILES_OBS) up -d --wait
-	@echo ">> postgres on localhost:$${POSTGRES_PORT:-5432}; Langfuse at $(LANGFUSE_URL)"
+	@echo ">> postgres on localhost:$${POSTGRES_PORT:-5433}; Langfuse at $(LANGFUSE_URL)"
 	@echo ">> first run: put LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY in .env (see docs/deploy.md)"
 
 down: ## stop the stack (volumes are kept)
@@ -39,28 +45,33 @@ logs: ## tail compose logs
 data: ## download + load Olist into raw (Dagster assets)
 	@echo ">> ingestion: uv run --extra data python -m ingestion.run"
 	@test -f ingestion/run.py || { echo "!! ingestion/run.py does not exist yet (data-engineer)"; exit 1; }
-	uv run --extra data python -m ingestion.run
+	$(UTF8) uv run --extra data python -m ingestion.run
 
 dbt: ## dbt build (models + tests)
 	@echo ">> dbt build"
 	@test -f dbt/dbt_project.yml || { echo "!! dbt/dbt_project.yml does not exist yet (data-engineer)"; exit 1; }
-	uv run --extra data dbt build --project-dir dbt --profiles-dir dbt
+	$(UTF8) uv run --extra data dbt build --project-dir dbt --profiles-dir dbt
+
+semantic: ## validate the MetricFlow semantic layer configs
+	@echo ">> mf validate-configs"
+	@test -f dbt/dbt_project.yml || { echo "!! dbt/dbt_project.yml does not exist yet (data-engineer)"; exit 1; }
+	cd dbt && DBT_PROFILES_DIR=. $(UTF8) uv run --extra data mf validate-configs
 
 lint: ## ruff check + ruff format --check + mypy
 	@echo ">> ruff check / format --check on: $(LINT_DIRS)"
-	uv run ruff check $(LINT_DIRS)
-	uv run ruff format --check $(LINT_DIRS)
+	uv run --all-extras ruff check $(LINT_DIRS)
+	uv run --all-extras ruff format --check $(LINT_DIRS)
 	@echo ">> mypy --strict (src)"
-	uv run mypy
+	uv run --all-extras mypy
 
 fmt: ## apply ruff formatting and safe fixes
 	@echo ">> ruff format + check --fix on: $(LINT_DIRS)"
-	uv run ruff format $(LINT_DIRS)
-	uv run ruff check --fix $(LINT_DIRS)
+	uv run --all-extras ruff format $(LINT_DIRS)
+	uv run --all-extras ruff check --fix $(LINT_DIRS)
 
 test: ## pytest (live LLM tests excluded)
 	@echo ">> pytest (no live LLM)"
-	uv run pytest
+	uv run --all-extras pytest
 
 eval-smoke: ## 20-question eval
 	@echo ">> eval smoke suite"

@@ -15,6 +15,8 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project --extra ui --extra observability
 
+# TODO(orchestrator): LLM_PROVIDER=fake needs the recorded fixtures (tests/fixtures/llm) inside the
+# image; add a COPY once that directory exists, or the fake provider has nothing to replay.
 COPY src ./src
 COPY ui ./ui
 RUN uv sync --frozen --no-dev --extra ui --extra observability

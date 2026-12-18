@@ -49,8 +49,8 @@ jobs:
       ANALYST_RO_PASSWORD: ci-password-ro
       PGPASSWORD: ci-password
       HAS_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
-      HAS_KAGGLE_KEY: ${{ secrets.KAGGLE_KEY != '' }}
-      SAMPLE_DATA_DIR: ingestion/sample/data
+      HAS_KAGGLE_KEY: ${{ secrets.KAGGLE_KEY != '' && secrets.KAGGLE_USERNAME != '' }}
+      SAMPLE_DATA_DIR: ingestion/sample/olist
     steps:
       - uses: actions/checkout@v4
       - name: Detect what exists yet

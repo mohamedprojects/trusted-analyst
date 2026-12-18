@@ -15,7 +15,7 @@ git clone <repo-url> trusted-analyst && cd trusted-analyst
 ```
 
 Open only 22 (SSH) and 443/80 (reverse proxy) to the internet. The compose file publishes every
-port on `127.0.0.1` only (Postgres 5432, Langfuse 3000, api 8000, ui 8501). Keep it that way: ports
+port on `127.0.0.1` only (Postgres 5433, Langfuse 3000, api 8000, ui 8501). Keep it that way: ports
 that Docker publishes on `0.0.0.0` bypass `ufw` and the host firewall rules, so a firewall alone does
 not protect them. Expose the UI only through a reverse proxy (Caddy or nginx on the same host, proxying
 to `127.0.0.1:8501`) with TLS and basic auth or SSO, and reach Langfuse through an SSH tunnel or the

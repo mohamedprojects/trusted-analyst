@@ -72,10 +72,10 @@ jobs:
       PGPASSWORD: ci-password
       # secrets cannot be tested in `if:`, so expose "is it set" as plain strings
       HAS_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
-      HAS_KAGGLE_KEY: ${{ secrets.KAGGLE_KEY != '' }}
+      HAS_KAGGLE_KEY: ${{ secrets.KAGGLE_KEY != '' && secrets.KAGGLE_USERNAME != '' }}
       # Committed synthetic dataset used when there are no Kaggle credentials (forks, fresh repos).
       # Single place to change if the data-engineer moves it.
-      SAMPLE_DATA_DIR: ingestion/sample/data
+      SAMPLE_DATA_DIR: ingestion/sample/olist
     steps:
       - uses: actions/checkout@v4
       - name: Detect what exists yet
@@ -123,6 +123,13 @@ jobs:
       - name: dbt build
         if: steps.detect.outputs.dbt == 'true'
         run: uv run dbt build --project-dir dbt --profiles-dir dbt
+      - name: Validate semantic layer
+        if: steps.detect.outputs.dbt == 'true'
+        working-directory: dbt
+        env:
+          DBT_PROFILES_DIR: .
+          PYTHONUTF8: "1"
+        run: uv run --extra data mf validate-configs
       # TODO(eval-engineer): compare against the committed baseline and fail on a >5 point
       # accuracy regression.
       - name: Eval smoke
