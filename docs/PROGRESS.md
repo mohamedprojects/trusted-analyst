@@ -10,14 +10,21 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 - [x] `src/trusted_analyst/contracts.py` v0.1.0 and `config.py`
 - [x] contract smoke tests, ruff + mypy --strict clean
 - [x] `.env.example` lists every variable in `config.py`
-- [ ] CI green on GitHub (no remote yet; platform-engineer writes the workflow in Phase 1)
+- [ ] CI green on GitHub (workflows merged in Phase 1 Wave A; first run pending on push)
 
 ## M1: Data platform
-- [ ] Dagster assets: Olist CSV → `raw` (idempotent)
-- [ ] dbt staging / intermediate / marts matching `contracts.MARTS`
-- [ ] `dbt build` green; unique + not_null on every mart key
-- [ ] ≥ 8 metrics in the semantic layer (`contracts.METRIC_NAMES`)
-- [ ] `analyst_ro` role + `statement_timeout`
+- [x] Dagster assets: Olist CSV → `raw` (idempotent; source = `OLIST_DATA_DIR` → Kaggle → committed synthetic sample; provenance in `raw._load_metadata`)
+- [x] dbt staging / intermediate / marts matching `contracts.MARTS` (22 models; extra columns listed in `dbt/METRICS.md`)
+- [x] `dbt build` green on the sample: 141 pass, 1 expected warn (`assert_payments_cover_order_value`)
+- [x] 8 contract metrics + building blocks in MetricFlow; `mf validate-configs` clean (`make semantic`)
+- [x] `analyst_ro`: SELECT on marts only, no TEMP/CREATE/DML; timeout + read-only are role defaults only (see M3)
+- [ ] load the REAL Olist CSVs into `data/raw/olist/` and re-run `make data dbt` (owner downloads from Kaggle)
+
+## Platform (Phase 1 Wave A)
+- [x] compose: Postgres 16 on 127.0.0.1:5433, Langfuse v4 (profile `observability`), api/ui (profile `app`)
+- [x] Makefile with every CLAUDE.md target + `semantic`; `.env` exported when present
+- [x] CI (lint, mypy, pytest + 80% coverage, dbt + semantic on the sample) and opt-in nightly eval
+- [x] `LangfuseTracer` + `get_tracer(settings)` (NoOp without keys); `docs/deploy.md`
 
 ## M2: Baseline agent + eval v1
 - [ ] `llm.py` with `anthropic`, `openai_compat`, `fake` backends
@@ -27,11 +34,14 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 
 ## M3: Semantic layer + guardrails
 - [ ] guardrails (sqlglot allowlist, PII denylist, forced LIMIT, `analyst_ro`)
+- [ ] executor enforces per query: `set transaction read only; set local statement_timeout = '10s'` (role GUCs can be overridden with `set_config`)
+- [ ] guardrail denylist: `set_config`, `current_setting`, `pg_sleep*`, `dblink*`, system catalogs; MetricFlow SQL is db+schema qualified (`"trusted_analyst"."marts"...`)
 - [ ] Experiment 1 (raw schema vs semantic layer) reported
 - [ ] Experiment 4 (guardrails on/off); adversarial pass rate ≥ 95%
 
 ## M4: Observability + UI + model benchmark
-- [ ] Langfuse tracing behind the `Tracer` protocol
+- [x] Langfuse tracing behind the `Tracer` protocol (agent must call `get_tracer(settings)` once per question)
+- [ ] app image ships the fake-LLM fixtures (`docker/app.Dockerfile` TODO) once `tests/fixtures/llm` exists
 - [ ] Streamlit demo
 - [ ] Experiment 2 chart (Haiku vs Sonnet vs Opus; needs an API key)
 
@@ -49,6 +59,9 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 |---|---|---|
 | 2026-12-17 | `LLM_PROVIDER` with three backends: `fake` (default), `openai_compat`, `anthropic`. Only `anthropic` runs produce reported numbers. → ADR-0006 (docs-writer, Phase 1) | Owner has a Claude Pro plan, no API key yet. Build and iterate without a key; buy API credit only for reported eval runs. |
 | 2026-12-17 | Marts expose `customer_key = md5(customer_unique_id)`, never the raw id | Repeat-customer rate needs a person-level id, but `customer_unique_id` is on the PII denylist. |
+| 2026-12-18 | Project Postgres host port defaults to **5433** everywhere | The owner's machine runs a native Postgres on 5432. |
+| 2026-12-18 | GMV = item price (no freight) on valid orders (status not canceled/unavailable); `order_count` = all statuses; `is_repeat_customer` = >1 valid order; `repeat_customer_rate` = customers with >1 valid order / customers with ≥1 valid order; `customer_count` renamed `new_customer_count` | Consistent definitions before the eval set locks metric names. Source of truth: `dbt/METRICS.md`. |
+| 2026-12-18 | Full nightly eval is opt-in (`vars.NIGHTLY_EVAL == 'true'`) | CLAUDE.md cost discipline. |
 | 2026-12-17 | Deploy target and dataset stay at the brief defaults (Compose on a VM, Olist); owner name still `CHANGE ME` | No owner input yet. |
 
 ## Eval spend

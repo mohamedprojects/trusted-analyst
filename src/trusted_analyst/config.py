@@ -46,7 +46,7 @@ class Settings(BaseSettings):
 
     # ---------------------------------------------------------------- warehouse
     postgres_host: str = "localhost"
-    postgres_port: int = 5432
+    postgres_port: int = 5433  # host port of the compose Postgres (5432 is often a local install)
     postgres_db: str = "trusted_analyst"
     postgres_user: str = "ta_admin"
     postgres_password: SecretStr = SecretStr("change-me")

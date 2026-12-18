@@ -157,7 +157,7 @@ metrics:
 
   - name: repeat_customers
     label: Repeat customers
-    description: Building block. Customers with more than one order.
+    description: Building block. Customers with more than one valid order.
     type: simple
     type_params:
       measure: repeat_customers

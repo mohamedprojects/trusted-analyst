@@ -7,6 +7,7 @@ import os
 from typing import TYPE_CHECKING
 
 import pytest
+
 from ingestion.config import SAMPLE_DIR, IngestionSettings
 from ingestion.loader import (
     HeaderMismatchError,

@@ -11,11 +11,11 @@ from typing import TYPE_CHECKING, Any
 
 import psycopg
 import pytest
+from psycopg import sql
+
 from ingestion.config import SAMPLE_DIR, warehouse_config
 from ingestion.loader import ensure_schema, load_table
 from ingestion.olist import TABLES_BY_NAME
-from psycopg import sql
-
 from trusted_analyst.contracts import MARTS, PII_COLUMN_DENYLIST
 
 if TYPE_CHECKING:

@@ -29,6 +29,10 @@ select source_kind from raw._load_metadata order by loaded_at desc limit 1;
 
 `raw` is not readable by `analyst_ro`; use the admin connection.
 
+Caveat: only a full run (`make data`) is guaranteed to append a row that matches what is in `raw`.
+Re-materialising a single `raw/<table>` asset in the Dagster UI reuses the stored source decision
+and appends no new row.
+
 ## Notes
 
 * Raw tables are all `text` (+ `_loaded_at`); typing happens in dbt staging.
@@ -36,3 +40,5 @@ select source_kind from raw._load_metadata order by loaded_at desc limit 1;
 * Schema `raw` is created once, upstream, by `olist_source_files`.
 * The `analyst_ro` script (`sql/create_analyst_ro.sql`) documents what is enforced by privileges
   and what is only a role default (statement timeout, read-only): see its header.
+* The script revokes CONNECT and TEMPORARY on the project database from PUBLIC. Any new
+  non-superuser role (an API or Dagster storage user, say) needs `grant connect` explicitly.

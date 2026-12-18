@@ -87,7 +87,7 @@ names in the table above.
 ## Running MetricFlow locally
 
 ```bash
-export POSTGRES_PORT=5433            # default matches docker-compose; override if needed
+export POSTGRES_PORT=5433            # project default (compose, dbt, settings); override if needed
 cd dbt && export DBT_PROFILES_DIR=.
 export PYTHONUTF8=1 PYTHONIOENCODING=utf-8   # needed on Windows: the CLI spinner prints emoji
 uv run dbt parse --project-dir . --profiles-dir .     # writes target/semantic_manifest.json

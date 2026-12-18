@@ -1,7 +1,8 @@
 -- Creates (or refreshes) the read-only role the agent queries the warehouse with.
 --
 --   analyst_ro  : LOGIN, SELECT on schema `marts` only, no access to raw / staging /
---                 intermediate / public, no TEMP, CONNECT only to this database.
+--                 intermediate / public, no TEMP. CONNECT is granted on this database; other
+--                 databases on the server are left untouched (PUBLIC may still connect there).
 --
 -- WHAT IS ENFORCED AND WHAT IS NOT
 --   Enforced by privileges (the role cannot change these): SELECT on marts and nothing else;
