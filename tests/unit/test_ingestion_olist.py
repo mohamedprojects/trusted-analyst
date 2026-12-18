@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import os
 from typing import TYPE_CHECKING
 
 import pytest
@@ -149,3 +150,42 @@ def test_kaggle_failure_leaves_clear_error(tmp_path: Path) -> None:
     settings = _settings(olist_data_dir=tmp_path, kaggle_username="u", kaggle_key="k")
     with pytest.raises(DataSourceError, match="lacks"):
         resolve_source(settings, downloader=lambda _d, _s: None)
+
+
+def test_partial_directory_is_an_error_not_a_silent_sample_fallback(tmp_path: Path) -> None:
+    _write_olist_files(tmp_path)
+    (tmp_path / OLIST_TABLES[0].file_name).unlink()
+    with pytest.raises(DataSourceError, match=r"only part of the Olist dataset") as excinfo:
+        resolve_source(_settings(olist_data_dir=tmp_path))
+    assert OLIST_TABLES[0].file_name in str(excinfo.value)
+
+
+def test_kaggle_download_restores_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import types
+
+    from ingestion.source import kaggle_download
+
+    seen: dict[str, str | None] = {}
+
+    class FakeApi:
+        def authenticate(self) -> None:
+            seen["user"] = os.environ.get("KAGGLE_USERNAME")
+            seen["key"] = os.environ.get("KAGGLE_KEY")
+
+        def dataset_download_files(self, *_a: object, **_k: object) -> None:
+            return None
+
+    module = types.ModuleType("kaggle.api.kaggle_api_extended")
+    module.KaggleApi = FakeApi  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "kaggle.api.kaggle_api_extended", module)
+    monkeypatch.setenv("KAGGLE_USERNAME", "before-user")
+    monkeypatch.delenv("KAGGLE_KEY", raising=False)
+
+    kaggle_download(tmp_path, _settings(kaggle_username="u", kaggle_key="k"))
+
+    assert seen == {"user": "u", "key": "k"}
+    assert os.environ["KAGGLE_USERNAME"] == "before-user"
+    assert "KAGGLE_KEY" not in os.environ

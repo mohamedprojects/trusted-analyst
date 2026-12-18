@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -43,18 +44,30 @@ def missing_files(directory: Path) -> list[str]:
 
 def kaggle_download(directory: Path, settings: IngestionSettings) -> None:
     """Download and unzip the dataset with the Kaggle API (needs KAGGLE_USERNAME/KAGGLE_KEY)."""
-    import os
+    # The kaggle package reads credentials from the environment on authenticate(); set them only
+    # for the duration of the call and restore whatever was there before.
+    overrides = {
+        "KAGGLE_USERNAME": settings.kaggle_username,
+        "KAGGLE_KEY": settings.kaggle_key.get_secret_value(),
+    }
+    previous = {name: os.environ.get(name) for name in overrides}
+    os.environ.update(overrides)
+    try:
+        from kaggle.api.kaggle_api_extended import (  # type: ignore[import-untyped,unused-ignore]
+            KaggleApi,
+        )
 
-    # The kaggle package reads credentials from the environment on authenticate().
-    os.environ["KAGGLE_USERNAME"] = settings.kaggle_username
-    os.environ["KAGGLE_KEY"] = settings.kaggle_key.get_secret_value()
-    from kaggle.api.kaggle_api_extended import KaggleApi  # type: ignore[import-untyped,unused-ignore]
-
-    api = KaggleApi()
-    api.authenticate()
-    directory.mkdir(parents=True, exist_ok=True)
-    log.info("Downloading %s from Kaggle into %s", KAGGLE_DATASET, directory)
-    api.dataset_download_files(KAGGLE_DATASET, path=str(directory), unzip=True, quiet=True)
+        api = KaggleApi()
+        api.authenticate()
+        directory.mkdir(parents=True, exist_ok=True)
+        log.info("Downloading %s from Kaggle into %s", KAGGLE_DATASET, directory)
+        api.dataset_download_files(KAGGLE_DATASET, path=str(directory), unzip=True, quiet=True)
+    finally:
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def resolve_source(
@@ -66,15 +79,23 @@ def resolve_source(
     """Pick where the CSVs come from, in this order.
 
     1. all nine files already in `OLIST_DATA_DIR` -> LOCAL
-    2. Kaggle credentials set -> download into `OLIST_DATA_DIR` -> KAGGLE
-    3. `OLIST_ALLOW_SAMPLE_FALLBACK` (default true) -> committed synthetic sample -> SAMPLE
-    4. otherwise raise `DataSourceError` with instructions
+    2. some but not all nine files there -> `DataSourceError` (never silently mix in the sample)
+    3. Kaggle credentials set -> download into `OLIST_DATA_DIR` -> KAGGLE
+    4. `OLIST_ALLOW_SAMPLE_FALLBACK` (default true) -> committed synthetic sample -> SAMPLE
+    5. otherwise raise `DataSourceError` with instructions
     """
     cfg = settings or IngestionSettings()
     directory = cfg.olist_data_dir
 
-    if not missing_files(directory):
+    absent = missing_files(directory)
+    if not absent:
         return DataSource(directory, SourceKind.LOCAL)
+    if len(absent) < len(OLIST_TABLES):
+        raise DataSourceError(
+            f"{directory} holds only part of the Olist dataset; missing: {', '.join(absent)}. "
+            "Add the missing files or empty the folder (an incomplete set is never mixed with "
+            "the sample data)."
+        )
 
     if cfg.kaggle_configured:
         downloader(directory, cfg)
