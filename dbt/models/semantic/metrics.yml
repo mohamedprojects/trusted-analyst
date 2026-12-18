@@ -73,11 +73,11 @@ metrics:
     description: >
       Share of unique customers who placed more than one valid order (canceled and unavailable
       orders do not count), attributed to the period of their first order (cohort view).
-      The denominator is every customer acquired in that period. 0 to 1.
+      The denominator is customers acquired in that period with at least one valid order. 0 to 1.
     type: ratio
     type_params:
       numerator: repeat_customers
-      denominator: new_customer_count
+      denominator: valid_customer_count
 
   # ---------------------------------------------------------------- useful extras
   - name: valid_order_count
@@ -145,6 +145,15 @@ metrics:
     type: simple
     type_params:
       measure: on_time_orders
+
+  - name: valid_customer_count
+    label: Valid customers
+    description: >
+      Building block. Customers with at least one valid order, by first-order period
+      (denominator of repeat_customer_rate).
+    type: simple
+    type_params:
+      measure: valid_customers
 
   - name: repeat_customers
     label: Repeat customers

@@ -25,7 +25,7 @@ All money is Brazilian reais (BRL).
 | `on_time_delivery_rate` | Share of delivered orders that arrived on time (0 to 1) | distinct on-time orders / distinct delivered orders | delivered orders only; undelivered orders are in neither side |
 | `average_review_score` | Mean star rating (1 to 5) | `avg(review_score)` over `fct_reviews` | all reviews, one row per (review_id, order_id); every order status |
 | `freight_ratio` | Freight as a fraction of merchandise value | `sum(freight_value)` / `gmv` | valid orders only |
-| `repeat_customer_rate` | Share of customers with more than one **valid** order (0 to 1) | customers with `valid_order_count > 1` (`is_repeat_customer`) / `new_customer_count` | denominator is every customer, including those whose only orders were canceled/unavailable; time axis = **first order date** (cohort view) |
+| `repeat_customer_rate` | Share of customers with more than one **valid** order (0 to 1) | customers with `valid_order_count > 1` (`is_repeat_customer`) / customers with `valid_order_count >= 1` (`valid_customer_count`) | numerator and denominator share the valid-order definition, so customers whose only orders were canceled/unavailable are in neither; time axis = **first order date** (any status), so a customer is bucketed by their first order even if that one was canceled. `new_customer_count` still counts all customers by first-order date |
 
 Notes that bite:
 
@@ -52,7 +52,7 @@ Notes that bite:
 `valid_order_count`, `payment_value_total` (sum of `fct_payments.payment_value`, any order status;
 differs from GMV because it includes freight, vouchers and invalid orders), `new_customer_count`,
 `review_count`. Building blocks used inside ratios: `valid_freight`, `valid_order_lines`,
-`valid_orders_with_items`, `delivered_orders`, `on_time_orders`, `repeat_customers`.
+`valid_orders_with_items`, `delivered_orders`, `on_time_orders`, `repeat_customers`, `valid_customer_count`.
 
 ## Time grains
 

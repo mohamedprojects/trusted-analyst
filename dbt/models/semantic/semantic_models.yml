@@ -185,6 +185,10 @@ semantic_models:
         description: Unique customers.
         agg: sum
         expr: "1"
+      - name: valid_customers
+        description: Customers with at least one valid order.
+        agg: sum
+        expr: case when valid_order_count >= 1 then 1 else 0 end
       - name: repeat_customers
         description: Customers with more than one valid order.
         agg: sum
