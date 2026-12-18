@@ -1,0 +1,123 @@
+version: 2
+
+models:
+  - name: int_orders__item_totals
+    description: Order lines rolled up to one row per order that has at least one line.
+    columns:
+      - name: order_id
+        description: Order id (one row per order with items).
+        data_tests: [unique, not_null]
+      - name: item_count
+        description: Number of order lines.
+      - name: items_value
+        description: Sum of line prices in BRL (no freight).
+      - name: freight_value
+        description: Sum of line freight in BRL.
+
+  - name: int_orders__payment_totals
+    description: Payments rolled up to one row per order that has at least one payment.
+    columns:
+      - name: order_id
+        description: Order id (one row per order with payments).
+        data_tests: [unique, not_null]
+      - name: payment_value
+        description: Total paid in BRL across all payments.
+      - name: primary_payment_type
+        description: Payment type carrying the largest amount of the order (ties by sequence).
+
+  - name: int_orders__enriched
+    description: >
+      One row per order joined to its customer, item totals and payment totals, with the
+      order-level flags (valid order, delivered, on time) and delivery duration used by the marts.
+    columns:
+      - name: order_id
+        description: Primary key of the order.
+        data_tests: [unique, not_null]
+      - name: customer_key
+        description: md5 of customer_unique_id.
+      - name: customer_state
+        description: Customer state (UF).
+      - name: customer_city
+        description: Customer city, lowercased.
+      - name: order_status
+        description: Order lifecycle status.
+      - name: order_purchased_at
+        description: Purchase timestamp.
+      - name: order_approved_at
+        description: Payment approval timestamp.
+      - name: order_delivered_carrier_at
+        description: Carrier handover timestamp.
+      - name: order_delivered_customer_at
+        description: Customer delivery timestamp.
+      - name: order_estimated_delivery_at
+        description: Promised delivery date.
+      - name: order_date
+        description: Purchase date (day grain).
+      - name: item_count
+        description: Order lines; 0 when the order has none.
+      - name: items_value
+        description: Sum of line prices in BRL; 0 when no lines.
+      - name: freight_value
+        description: Sum of freight in BRL; 0 when no lines.
+      - name: payment_value
+        description: Total paid in BRL; 0 when no payments.
+      - name: primary_payment_type
+        description: Largest payment type; null when the order has no payments.
+      - name: order_value
+        description: items_value + freight_value.
+      - name: is_valid_order
+        description: False for canceled and unavailable orders (var `invalid_order_statuses`).
+      - name: is_delivered
+        description: Status is delivered and a customer delivery timestamp exists.
+      - name: is_delivered_on_time
+        description: Delivered on or before the estimated date (date comparison); null if not delivered.
+      - name: delivery_days
+        description: Days from purchase to customer delivery; null if not delivered.
+
+  - name: int_order_items__enriched
+    description: Order lines with the order-level flags needed for item-grain metrics.
+    columns:
+      - name: order_item_key
+        description: Surrogate key of the line.
+        data_tests: [unique, not_null]
+      - name: order_id
+        description: Parent order.
+      - name: order_item_id
+        description: Position of the line in the order.
+      - name: product_id
+        description: Product sold.
+      - name: seller_id
+        description: Seller.
+      - name: order_date
+        description: Purchase date of the parent order.
+      - name: shipping_limit_at
+        description: Shipping deadline for the seller.
+      - name: price
+        description: Line price in BRL, excluding freight.
+      - name: freight_value
+        description: Line freight in BRL.
+      - name: is_valid_order
+        description: Parent order is not canceled/unavailable.
+      - name: is_delivered
+        description: Parent order was delivered.
+      - name: is_delivered_on_time
+        description: Parent order delivered by the estimate; null if not delivered.
+
+  - name: int_customers__history
+    description: One row per person (customer_key) with order history aggregated over all their orders.
+    columns:
+      - name: customer_key
+        description: md5 of customer_unique_id.
+        data_tests: [unique, not_null]
+      - name: customer_city
+        description: City on the person's most recent order.
+      - name: customer_state
+        description: State on the person's most recent order.
+      - name: first_order_date
+        description: Date of the first order.
+      - name: last_order_date
+        description: Date of the most recent order.
+      - name: order_count
+        description: Orders placed, any status.
+      - name: valid_order_count
+        description: Orders placed excluding canceled/unavailable.

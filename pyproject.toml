@@ -31,6 +31,7 @@ data = [
     "dagster-dbt",
     "dbt-core>=1.8",
     "dbt-postgres>=1.8",
+    "dbt-metricflow>=0.9",
     "kaggle",
     "pandas>=2.2",
 ]

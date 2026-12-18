@@ -1,0 +1,35 @@
+name: trusted_analyst
+version: "0.1.0"
+config-version: 2
+profile: trusted_analyst
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+analysis-paths: ["analyses"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+# Layers: raw (loaded by ingestion) -> staging -> intermediate -> marts (+ semantic layer).
+# Only `marts` is readable by the `analyst_ro` role (see ingestion/sql/create_analyst_ro.sql).
+models:
+  trusted_analyst:
+    staging:
+      +materialized: view
+      +schema: staging
+    intermediate:
+      +materialized: view
+      +schema: intermediate
+    marts:
+      +materialized: table
+      +schema: marts
+
+vars:
+  # Orders in these statuses never became revenue; every "valid order" metric excludes them.
+  invalid_order_statuses: ["canceled", "unavailable"]
+
+on-run-end:
+  - "{{ grant_marts_to_analyst_ro() }}"
+
+flags:
+  send_anonymous_usage_stats: false

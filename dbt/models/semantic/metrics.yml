@@ -1,0 +1,163 @@
+version: 2
+
+# Definitions in prose (numerators, denominators, filters) live in dbt/METRICS.md.
+# "Building block" metrics exist only so ratios can be composed; agents should prefer the
+# eight headline metrics.
+
+metrics:
+  # ---------------------------------------------------------------- headline metrics
+  - name: gmv
+    label: Gross merchandise value
+    description: >
+      Sum of item prices in BRL (freight excluded) over order lines of valid orders
+      (status not canceled/unavailable).
+    type: simple
+    type_params:
+      measure: valid_item_revenue
+
+  - name: order_count
+    label: Order count
+    description: Number of orders placed, in any status (canceled and unavailable included).
+    type: simple
+    type_params:
+      measure: orders
+
+  - name: average_order_value
+    label: Average order value
+    description: >
+      GMV divided by the number of valid orders that have at least one item, in BRL.
+    type: ratio
+    type_params:
+      numerator: gmv
+      denominator: valid_orders_with_items
+
+  - name: items_per_order
+    label: Items per order
+    description: >
+      Order lines divided by valid orders that have at least one item (an order with the
+      same product twice counts two lines).
+    type: ratio
+    type_params:
+      numerator: valid_order_lines
+      denominator: valid_orders_with_items
+
+  - name: on_time_delivery_rate
+    label: On-time delivery rate
+    description: >
+      Delivered orders that arrived on or before the estimated delivery date, divided by all
+      delivered orders (0 to 1). Undelivered orders are excluded from both sides.
+    type: ratio
+    type_params:
+      numerator: on_time_orders
+      denominator: delivered_orders
+
+  - name: average_review_score
+    label: Average review score
+    description: Mean star rating (1 to 5) across reviews, attributed to the reviewed order's purchase date.
+    type: simple
+    type_params:
+      measure: review_score_avg
+
+  - name: freight_ratio
+    label: Freight ratio
+    description: >
+      Freight charged divided by merchandise value (price) on valid orders (0 = free shipping,
+      0.2 = freight is 20% of GMV).
+    type: ratio
+    type_params:
+      numerator: valid_freight
+      denominator: gmv
+
+  - name: repeat_customer_rate
+    label: Repeat customer rate
+    description: >
+      Share of unique customers who placed more than one valid order (canceled and unavailable
+      orders do not count), attributed to the period of their first order (cohort view).
+      The denominator is customers acquired in that period with at least one valid order. 0 to 1.
+    type: ratio
+    type_params:
+      numerator: repeat_customers
+      denominator: valid_customer_count
+
+  # ---------------------------------------------------------------- useful extras
+  - name: valid_order_count
+    label: Valid order count
+    description: Orders excluding canceled and unavailable.
+    type: simple
+    type_params:
+      measure: valid_orders
+
+  - name: payment_value_total
+    label: Total payment value
+    description: Sum of payment amounts in BRL across all payments (any order status).
+    type: simple
+    type_params:
+      measure: payment_amount
+
+  - name: new_customer_count
+    label: New customer count
+    description: >
+      Unique customers (people, not orders) whose first order falls in the period; sliced by
+      time it counts customers acquired in that period, not active customers.
+    type: simple
+    type_params:
+      measure: customers
+
+  - name: review_count
+    label: Review count
+    description: Number of reviews.
+    type: simple
+    type_params:
+      measure: review_rows
+
+  # ---------------------------------------------------------------- building blocks
+  - name: valid_freight
+    label: Freight on valid orders
+    description: Building block. Sum of freight in BRL on valid orders.
+    type: simple
+    type_params:
+      measure: valid_item_freight
+
+  - name: valid_order_lines
+    label: Order lines on valid orders
+    description: Building block. Number of order lines on valid orders.
+    type: simple
+    type_params:
+      measure: valid_order_lines
+
+  - name: valid_orders_with_items
+    label: Valid orders with items
+    description: Building block. Distinct valid orders that have at least one line.
+    type: simple
+    type_params:
+      measure: valid_orders_with_items
+
+  - name: delivered_orders
+    label: Delivered orders
+    description: Building block. Distinct delivered orders.
+    type: simple
+    type_params:
+      measure: delivered_orders
+
+  - name: on_time_orders
+    label: On-time delivered orders
+    description: Building block. Distinct delivered orders that arrived on time.
+    type: simple
+    type_params:
+      measure: on_time_orders
+
+  - name: valid_customer_count
+    label: Valid customers
+    description: >
+      Building block. Customers with at least one valid order, by first-order period
+      (denominator of repeat_customer_rate).
+    type: simple
+    type_params:
+      measure: valid_customers
+
+  - name: repeat_customers
+    label: Repeat customers
+    description: Building block. Customers with more than one order.
+    type: simple
+    type_params:
+      measure: repeat_customers
