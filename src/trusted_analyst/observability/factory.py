@@ -35,14 +35,12 @@ def get_tracer(settings: Settings | None = None) -> Tracer:
     client cannot be built. Never raises.
     """
     settings = settings or get_settings()
-    if not settings.tracing_enabled:
+    public_key = _reveal(settings.langfuse_public_key).strip()
+    secret_key = _reveal(settings.langfuse_secret_key).strip()
+    if not public_key or not secret_key:  # unset or blank (e.g. `LANGFUSE_PUBLIC_KEY=` in .env)
         return NoOpTracer()
     try:
-        client = _client(
-            _reveal(settings.langfuse_public_key),
-            _reveal(settings.langfuse_secret_key),
-            settings.langfuse_host,
-        )
+        client = _client(public_key, secret_key, settings.langfuse_host)
     except ImportError:
         logger.warning("langfuse is not installed (uv sync --extra observability); tracing off")
         return NoOpTracer()

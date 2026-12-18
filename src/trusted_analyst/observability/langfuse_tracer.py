@@ -37,9 +37,6 @@ _AS_TYPE: Final[Mapping[SpanKind, str]] = {
     SpanKind.EVAL: "evaluator",
 }
 
-# nesting depth of open spans in the current context; 0 means the next span is the trace root
-_depth: ContextVar[int] = ContextVar("ta_trace_depth", default=0)
-
 
 def _safe_error(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"[:_MAX_ERROR_CHARS]
@@ -139,12 +136,14 @@ class LangfuseTracer:
         client: Any,
         *,
         prompt_version: str | None = None,
-        environment: str | None = None,
     ) -> None:
         self._client = client
         self._prompt_version = prompt_version
-        self._environment = environment
         self._trace_id: str = self._new_trace_id()
+        # Per-instance state: a tracer created inside another tracer's open span must still
+        # start its own trace, so nesting depth cannot be shared across instances.
+        self._depth: ContextVar[int] = ContextVar("ta_trace_depth", default=0)
+        self._trace_attrs_set = False
 
     def _new_trace_id(self) -> str:
         try:
@@ -168,30 +167,33 @@ class LangfuseTracer:
         input: Any = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> Iterator[Span]:
-        meta: dict[str, Any] = {"kind": str(kind)}
+        # caller metadata first so reserved keys can never be overridden
+        meta: dict[str, Any] = dict(metadata) if metadata else {}
+        meta["kind"] = str(kind)
         if self._prompt_version:
             meta["prompt_version"] = self._prompt_version
-        if metadata:
-            meta.update(metadata)
-        is_root = _depth.get() == 0
+        is_root = self._depth.get() == 0
 
         stack = ExitStack()
         wrapper: Span
+        opened = False
         try:
             wrapper = self._open(stack, name, kind, input, meta, is_root)
+            opened = True
         except Exception as exc:
             logger.warning("langfuse span open failed: %s", _safe_error(exc))
             stack.close()
             wrapper = _NullSpan(self._trace_id)
 
-        token = _depth.set(_depth.get() + 1)
+        token = self._depth.set(self._depth.get() + 1) if opened else None
         try:
             yield wrapper
         except BaseException as exc:
             wrapper.update(error=_safe_error(exc))
             raise
         finally:
-            _depth.reset(token)
+            if token is not None:
+                self._depth.reset(token)
             try:
                 stack.close()
             except Exception as exc:
@@ -214,9 +216,11 @@ class LangfuseTracer:
         }
         if is_root:
             kwargs["trace_context"] = {"trace_id": self._trace_id}
-            propagated = self._propagated(name, meta)
-            if propagated is not None:
-                stack.enter_context(propagated)
+            if not self._trace_attrs_set:
+                propagated = self._propagated(name, meta)
+                if propagated is not None:
+                    stack.enter_context(propagated)
+                self._trace_attrs_set = True
         observation = stack.enter_context(self._client.start_as_current_observation(**kwargs))
         return _LangfuseSpan(observation, self._trace_id, self._prompt_version)
 
@@ -233,8 +237,6 @@ class LangfuseTracer:
         session_id = meta.get("session_id")
         if isinstance(session_id, str) and session_id:
             attrs["session_id"] = session_id[:_MAX_PROPAGATED_CHARS]
-        if self._environment:
-            attrs["environment"] = self._environment
         return propagate_attributes(**attrs)
 
     def flush(self) -> None:
