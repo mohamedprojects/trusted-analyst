@@ -18,7 +18,9 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 - [x] `dbt build` green on the sample: 141 pass, 1 expected warn (`assert_payments_cover_order_value`)
 - [x] 8 contract metrics + building blocks in MetricFlow; `mf validate-configs` clean (`make semantic`)
 - [x] `analyst_ro`: SELECT on marts only, no TEMP/CREATE/DML; timeout + read-only are role defaults only (see M3)
-- [ ] load the REAL Olist CSVs into `data/raw/olist/` and re-run `make data dbt` (owner downloads from Kaggle)
+- [x] REAL Olist data loaded (2026-12-20): `raw._load_metadata.source_kind = local`; 99,441 orders, 112,650 items, 103,886 payments, 99,224 reviews; `dbt build` 141 pass, 1 expected warn (248 orders), 0 errors; `mf validate-configs` clean
+  - spot checks (as `analyst_ro`): GMV 2016 44,726.06 / 2017 6,108,492.27 / 2018 7,341,182.41 BRL; top categories health_beauty, watches_gifts, bed_bath_table; on-time rate 0.9323 (96,470 delivered); avg review 4.086; repeat-customer rate 0.0304 (96,096 customers); orders 2016-09-04 → 2018-10-17
+- [ ] data-engineer: intermittent `deadlock detected` on dbt REBUILDS over existing views (threads 4). dbt-postgres replaces a view via rename + `drop ... cascade`, so two staging views sharing a dependent intermediate view lock the same pg_rewrite rule. Fresh DB/CI unaffected; a re-run passes. Fix: break the cascade (e.g. materialize intermediate or staging as tables) and add a rebuild-twice check.
 
 ## Platform (Phase 1 Wave A)
 - [x] compose: Postgres 16 on 127.0.0.1:5433, Langfuse v4 (profile `observability`), api/ui (profile `app`)
