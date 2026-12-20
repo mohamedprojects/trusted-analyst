@@ -1,52 +1,47 @@
 """SINGLE import point for the real agent (in-process target).
 
-`trusted_analyst.agent` will expose a factory later. This module is the only place in `evals/`
-that imports it, so wiring is a one-line change. Names tried, in order: `create_agent`,
-`build_agent`, `get_agent` in `trusted_analyst.agent`. The factory is called as
-`factory(settings)` (or `factory()` if it takes no argument) and must return an object with
-`ask(AskRequest) -> AgentAnswer` (contracts.Agent). Per-request switches come from
-`AskRequest.config`, so one instance can serve every experiment.
+Uses ONLY the pinned entry point `contracts.AGENT_FACTORY` ("module:function"), called as
+`factory(settings)`. It must return a `contracts.Agent` (`ask(AskRequest) -> AgentAnswer`).
+Per-request switches come from `AskRequest.config`, so one instance serves every experiment.
 """
 
 from __future__ import annotations
 
 import importlib
-import inspect
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from trusted_analyst.config import Settings, get_settings
+from trusted_analyst.contracts import AGENT_FACTORY
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from trusted_analyst.contracts import Agent
 
-FACTORY_NAMES = ("create_agent", "build_agent", "get_agent")
-
 
 class AgentUnavailableError(RuntimeError):
-    """The real agent package does not expose a factory (yet)."""
+    """The pinned agent factory cannot be imported (the agent is not implemented yet)."""
+
+
+def resolve_factory(spec: str) -> Callable[[Settings], Any]:
+    """Import "module:attr". Raises AgentUnavailableError if the module or attribute is missing."""
+    module_name, _, attr = spec.partition(":")
+    try:
+        module = importlib.import_module(module_name)
+    except ImportError as exc:
+        raise AgentUnavailableError(f"cannot import {module_name} for {spec}: {exc}") from exc
+    factory = getattr(module, attr, None)
+    if not callable(factory):
+        raise AgentUnavailableError(f"{spec} does not exist yet")
+    return factory  # type: ignore[no-any-return]
 
 
 def load_real_agent_factory(settings: Settings | None = None) -> Callable[[], Agent]:
-    try:
-        module = importlib.import_module("trusted_analyst.agent")
-    except ImportError as exc:  # pragma: no cover - the package always imports today
-        raise AgentUnavailableError(f"cannot import trusted_analyst.agent: {exc}") from exc
-    for name in FACTORY_NAMES:
-        factory = getattr(module, name, None)
-        if factory is None:
-            continue
-        s = settings or get_settings()
-        takes_args = bool(inspect.signature(factory).parameters)
+    factory = resolve_factory(AGENT_FACTORY)
+    s = settings or get_settings()
 
-        def make(
-            factory: Callable[..., Agent] = factory, takes_args: bool = takes_args, s: Settings = s
-        ) -> Agent:
-            return factory(s) if takes_args else factory()
+    def make() -> Agent:
+        agent: Agent = factory(s)
+        return agent
 
-        return make
-    raise AgentUnavailableError(
-        "trusted_analyst.agent exposes none of "
-        f"{FACTORY_NAMES}; use --agent oracle|refuse-all|stub, or --target http"
-    )
+    return make

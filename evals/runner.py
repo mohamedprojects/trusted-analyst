@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 import uuid
@@ -41,7 +42,7 @@ class RunOutput:
     started_at: datetime
     finished_at: datetime
     results: list[EvalResult]
-    skipped_ids: list[str]  # not run because max_cost_usd was exceeded
+    skipped_ids: list[str]  # not run because max_cost_usd (agent + judge) was exceeded
 
 
 def new_run_id() -> str:
@@ -77,11 +78,14 @@ def run_questions(
     spent = 0.0
     done = 0
     skipped: list[str] = []
+    agents: list[Agent] = []
     total = len(questions)
 
     def agent_for_thread() -> Agent:
         if not hasattr(local, "agent"):
             local.agent = agent_factory()
+            with lock:
+                agents.append(local.agent)
         agent: Agent = local.agent
         return agent
 
@@ -103,15 +107,20 @@ def run_questions(
             judge_model=settings.judge_model,
         )
         with lock:
-            spent += result.cost_usd
+            # the budget covers the agent AND the judge
+            spent += result.cost_usd + (result.judge_usage.cost_usd if result.judge_usage else 0.0)
             done += 1
             if settings.progress:
                 settings.progress(done, total, result)
         return result
 
     workers = max(1, min(settings.concurrency, max(total, 1)))
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="eval") as pool:
-        outcomes = list(pool.map(work, questions))
+    try:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="eval") as pool:
+            outcomes = list(pool.map(work, questions))
+    finally:
+        for agent in agents:
+            agent_close(agent)
     results = [r for r in outcomes if r is not None]
     return RunOutput(run_id, started_at, datetime.now(UTC), results, skipped)
 
@@ -126,6 +135,8 @@ def check_ready(questions: Sequence[EvalQuestion]) -> list[str]:
 
 
 def agent_close(agent: Any) -> None:
+    """Release an agent's resources (DB connection, HTTP client) if it has a `close` method."""
     close = getattr(agent, "close", None)
     if callable(close):
-        close()
+        with contextlib.suppress(Exception):  # best effort; never mask the run's result
+            close()

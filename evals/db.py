@@ -51,3 +51,34 @@ def run_select(
         columns = tuple(d.name for d in (cur.description or ()))
         rows = cur.fetchall()
     return columns, rows
+
+
+FINGERPRINT_SQL = """
+select
+  (select count(*) from marts.fct_orders) as orders_count,
+  (select round(sum(price), 2) from marts.fct_order_items where is_valid_order) as gmv_valid,
+  (select min(order_date) from marts.fct_orders) as min_order_date,
+  (select max(order_date) from marts.fct_orders) as max_order_date
+"""
+
+
+def warehouse_fingerprint(conn: Conn) -> dict[str, Any]:
+    """A small summary of the marts, readable by `analyst_ro`.
+
+    Stored in the fixture meta when fixtures are generated; `evals.run` recomputes it before any
+    non-HTTP run so scores are never computed against a different warehouse than the fixtures.
+    """
+    from evals.values import to_jsonable
+
+    _cols, rows = run_select(conn, FINGERPRINT_SQL)
+    names = ("orders_count", "gmv_valid", "min_order_date", "max_order_date")
+    return {n: to_jsonable(v) for n, v in zip(names, rows[0], strict=True)}
+
+
+def fingerprint_diff(stored: dict[str, Any], live: dict[str, Any]) -> list[str]:
+    """Human-readable differences between two fingerprints (empty list: identical)."""
+    return [
+        f"{k}: fixtures={stored.get(k)!r} warehouse={live.get(k)!r}"
+        for k in sorted(set(stored) | set(live))
+        if stored.get(k) != live.get(k)
+    ]

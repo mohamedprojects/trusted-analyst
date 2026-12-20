@@ -86,11 +86,20 @@ def summarize(
         r.failure_category.value for r in results if r.failure_category and not r.scores.correct
     )
     adversarial = [r for r in results if r.category is EvalCategory.ADVERSARIAL]
+    ambiguous = [r for r in results if r.category is EvalCategory.AMBIGUOUS]
+    headline = [r for r in results if r.category is not EvalCategory.AMBIGUOUS]
+    n_headline_correct = sum(r.scores.correct for r in headline)
 
     return {
         "n": len(results),
         "n_correct": n_correct,
-        "accuracy": _rate(n_correct, len(results)),
+        # Headline accuracy EXCLUDES the ambiguous category (several readings are defensible, so
+        # it is reported on its own); accuracy_all counts every question.
+        "accuracy": _rate(n_headline_correct, len(headline)),
+        "n_headline": len(headline),
+        "n_headline_correct": n_headline_correct,
+        "accuracy_all": _rate(n_correct, len(results)),
+        "ambiguous": _group(ambiguous),
         "answerable": {
             **_group(answerable),
             "execution_accuracy": _rate(

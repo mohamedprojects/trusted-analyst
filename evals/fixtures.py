@@ -3,11 +3,14 @@
     uv run python -m evals.fixtures                 # (re)generate missing/stale fixtures
     uv run python -m evals.fixtures --all           # re-run every question
     uv run python -m evals.fixtures --check         # exit 1 if a fixture is missing or stale
+    uv run python -m evals.fixtures --verify        # DB-backed: re-run all SQL, exit 1 on drift
     uv run python -m evals.fixtures --ids a-001 ... # only these questions
 
 Safety: before snapshotting anything it reads the latest row of `raw._load_metadata` (admin
 connection) and REFUSES to run when `source_kind = 'sample'` (synthetic data must never become
 the ground truth). `--allow-sample` exists for tests only and stamps the fixture meta.
+Fixture meta also carries a warehouse fingerprint (see `evals.db.warehouse_fingerprint`);
+`evals.run` refuses to score against a warehouse whose fingerprint differs.
 Rewriting a fixture whose columns/rows did not change keeps its old `generated_at`, so diffs
 only show real changes.
 """
@@ -21,6 +24,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from evals.dataset import (
+    AltFixture,
     FixtureRecord,
     fixture_path_for,
     load_yaml_questions,
@@ -29,12 +33,21 @@ from evals.dataset import (
     sql_fingerprint,
     yaml_files,
 )
-from evals.db import Conn, connect_admin, connect_ro, run_select
+from evals.db import (
+    Conn,
+    connect_admin,
+    connect_ro,
+    fingerprint_diff,
+    run_select,
+    warehouse_fingerprint,
+)
 from evals.values import to_jsonable
 from trusted_analyst.contracts import ROWS_IN_ANSWER_CAP
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from trusted_analyst.contracts import EvalQuestion
 
 EXIT_OK = 0
 EXIT_STALE = 1
@@ -86,6 +99,24 @@ def execute_question(conn: Conn, sql: str) -> tuple[tuple[str, ...], tuple[tuple
     return columns, json_rows
 
 
+def _run_all(
+    ro: Conn, q: EvalQuestion
+) -> tuple[
+    tuple[str, ...],
+    tuple[tuple[Any, ...], ...],
+    tuple[AltFixture, ...],
+]:
+    """Execute the primary SQL and every alternative of one question."""
+    if not q.expected_sql:
+        raise ValueError(f"{q.id}: no expected_sql")
+    columns, rows = execute_question(ro, q.expected_sql)
+    alts: list[AltFixture] = []
+    for alt in q.alternatives:
+        a_cols, a_rows = execute_question(ro, alt.sql)
+        alts.append(AltFixture(sql_fingerprint(alt.sql), a_cols, a_rows))
+    return columns, rows, tuple(alts)
+
+
 def build_records(
     ro: Conn,
     path: Path,
@@ -105,27 +136,67 @@ def build_records(
             continue
         sha = sql_fingerprint(q.expected_sql)
         old = existing.get(q.id)
-        fresh = old is not None and old.sql_sha256 == sha
+        fresh = old is not None and old.is_fresh_for(q)
         selected = only is None or q.id in only
         if not (selected and (regenerate_all or not fresh)):
             if old is not None and fresh:
                 records[q.id] = old
             continue
         try:
-            columns, rows = execute_question(ro, q.expected_sql)
+            columns, rows, alts = _run_all(ro, q)
         except Exception as exc:
             errors.append((q.id, str(exc).splitlines()[0] if str(exc) else repr(exc)))
             if old is not None and fresh:
                 records[q.id] = old
             continue
-        if not rows:
+        if not rows or any(not a.rows for a in alts):
             empty.append(q.id)
-        if old is not None and fresh and old.columns == columns and old.rows == rows:
+        if (
+            old is not None
+            and fresh
+            and old.columns == columns
+            and old.rows == rows
+            and old.alternatives == alts
+        ):
             records[q.id] = old  # unchanged: keep generated_at
             continue
-        records[q.id] = FixtureRecord(q.id, sha, now, columns, rows)
+        records[q.id] = FixtureRecord(q.id, sha, now, columns, rows, alts)
         changed.append(q.id)
     return records, errors, empty, changed
+
+
+def verify_fixtures(ro: Conn) -> list[str]:
+    """Re-run every expected_sql and alternative; return one line per difference (drift)."""
+    problems: list[str] = []
+    for path in yaml_files("all"):
+        _meta, records = read_fixture_file(fixture_path_for(path))
+        for q in load_yaml_questions(path):
+            if not q.expected_sql:
+                continue
+            rec = records.get(q.id)
+            if rec is None:
+                problems.append(f"{q.id}: no fixture")
+                continue
+            if not rec.is_fresh_for(q):
+                problems.append(f"{q.id}: fixture is stale (SQL changed)")
+                continue
+            try:
+                columns, rows, alts = _run_all(ro, q)
+            except Exception as exc:
+                problems.append(f"{q.id}: SQL error: {str(exc).splitlines()[0]}")
+                continue
+            parts = [("primary", rec.columns, rec.rows, columns, rows)]
+            parts += [
+                (f"alternative-{k}", a.columns, a.rows, c.columns, c.rows)
+                for k, (a, c) in enumerate(zip(rec.alternatives, alts, strict=True), start=1)
+            ]
+            for label, e_cols, e_rows, g_cols, g_rows in parts:
+                if (e_cols, e_rows) != (g_cols, g_rows):
+                    problems.append(
+                        f"{q.id} [{label}]: drift (fixture {len(e_rows)} rows x {len(e_cols)} cols,"
+                        f" warehouse {len(g_rows)} rows x {len(g_cols)} cols)"
+                    )
+    return problems
 
 
 def check_fixtures() -> list[str]:
@@ -139,15 +210,40 @@ def check_fixtures() -> list[str]:
             rec = records.get(q.id)
             if rec is None:
                 problems.append(f"{q.id}: no fixture")
-            elif rec.sql_sha256 != sql_fingerprint(q.expected_sql):
-                problems.append(f"{q.id}: fixture is stale (expected_sql changed)")
+            elif not rec.is_fresh_for(q):
+                problems.append(
+                    f"{q.id}: fixture is stale (expected_sql or an alternative changed)"
+                )
     return problems
+
+
+def _verify_main(ro: Conn, live_fp: dict[str, Any]) -> int:
+    drift: list[str] = []
+    for path in yaml_files("all"):
+        meta, _ = read_fixture_file(fixture_path_for(path))
+        stored = meta.get("fingerprint")
+        if stored is None:
+            drift.append(f"{path.name}: fixture meta has no warehouse fingerprint")
+        else:
+            drift += [
+                f"{path.name}: warehouse fingerprint {d}" for d in fingerprint_diff(stored, live_fp)
+            ]
+    drift += verify_fixtures(ro)
+    for line in drift:
+        print(f"DRIFT {line}")
+    print(f"{len(drift)} drift problem(s)")
+    return EXIT_STALE if drift else EXIT_OK
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--all", action="store_true", help="re-run every selected question")
     ap.add_argument("--check", action="store_true", help="only report missing/stale fixtures")
+    ap.add_argument(
+        "--verify",
+        action="store_true",
+        help="re-run every expected_sql and alternative against the warehouse; exit 1 on drift",
+    )
     ap.add_argument("--ids", nargs="*", help="restrict to these question ids")
     ap.add_argument("--allow-sample", action="store_true", help="TESTS ONLY: snapshot sample data")
     args = ap.parse_args(argv)
@@ -176,6 +272,9 @@ def main(argv: list[str] | None = None) -> int:
             f"warehouse: source_kind={info.source_kind} run_id={info.run_id} "
             f"loaded_at={info.loaded_at}"
         )
+        live_fp = warehouse_fingerprint(ro)
+        if args.verify:
+            return _verify_main(ro, live_fp)
         now = datetime.now(UTC).replace(microsecond=0)
         only = set(args.ids) if args.ids else None
         exit_code = EXIT_OK
@@ -193,8 +292,10 @@ def main(argv: list[str] | None = None) -> int:
                     "load_run_id": info.run_id,
                     "source_kind": info.source_kind,
                     "warehouse_loaded_at": info.loaded_at,
+                    "fingerprint": live_fp,
                 }
-                if changed or not fixture_path_for(path).exists():
+                old_meta, _ = read_fixture_file(fixture_path_for(path))
+                if changed or old_meta != meta or not fixture_path_for(path).exists():
                     fixture_path_for(path).write_text(
                         render_fixture_file(meta, records), encoding="utf-8", newline="\n"
                     )

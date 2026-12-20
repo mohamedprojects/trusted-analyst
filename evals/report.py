@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from evals.runner import RunOutput
     from trusted_analyst.contracts import AgentRunConfig, EvalQuestion
 
-REPORT_SCHEMA_VERSION = 1
+REPORT_SCHEMA_VERSION = 2
 # agent_kind values whose numbers must never be published as results of the system
 NON_PUBLISHABLE_AGENT_KINDS = frozenset({"oracle", "refuse-all", "stub"})
 
@@ -31,13 +31,16 @@ class ReportMeta:
     agent_kind: str  # oracle | refuse-all | stub | real | http
     target: str  # inprocess | http
     config: AgentRunConfig
-    effective_provider: str
-    effective_model: str | None
+    requested_provider: str | None  # what was asked for (CLI/env); NOT trusted for publishing
+    requested_model: str | None
     concurrency: int
     judge_mode: str  # none | fake | real
     judge_model: str | None
+    suite_size: int  # questions in the whole suite (before --ids/--category/--limit)
     label: str = ""
     fixtures_source_kind: str | None = None
+    filters: dict[str, Any] = field(default_factory=dict)  # ids / category / limit as given
+    fingerprint: dict[str, Any] = field(default_factory=lambda: {"status": "unverified"})
     notes: list[str] = field(default_factory=list)
 
 
@@ -67,6 +70,66 @@ def git_sha() -> str | None:
     return out.stdout.strip() or None
 
 
+def effective_identity(results: Sequence[Any]) -> dict[str, Any]:
+    """Provider and model as the ANSWERS report them (never the local environment)."""
+    providers = sorted({r.answer.usage.provider.value for r in results if r.answer is not None})
+    models = sorted({r.answer.model for r in results if r.answer is not None})
+
+    def one(values: list[str]) -> str | None:
+        return None if not values else values[0] if len(values) == 1 else "mixed"
+
+    return {
+        "provider": one(providers),
+        "model": one(models),
+        "providers": providers,
+        "models": models,
+    }
+
+
+def result_correct(result: Mapping[str, Any]) -> bool:
+    """`EvalScores.correct` for a dumped result."""
+    scores = result["scores"]
+    if scores.get("refusal_correct") is not None:
+        return bool(scores["refusal_correct"])
+    return bool(scores.get("execution_match"))
+
+
+def correct_by_id(report: Mapping[str, Any]) -> dict[str, bool]:
+    return {r["question_id"]: result_correct(r) for r in report["results"]}
+
+
+def publish_blockers(report: Mapping[str, Any]) -> list[str]:
+    """Reasons this report must not be published (README table) or recorded as a baseline.
+
+    Empty list = publishable. Everything is derived from the report itself, which in turn takes
+    provider and model from the answers, not from the machine the run was started on.
+    """
+    out: list[str] = []
+    if report["agent_kind"] in NON_PUBLISHABLE_AGENT_KINDS:
+        out.append(f"test agent '{report['agent_kind']}'")
+    eff = report["effective"]
+    if eff["providers"] != ["anthropic"]:
+        shown = ", ".join(eff["providers"]) or "none (no answers)"
+        out.append(f"answers come from provider(s) {shown}; only anthropic is reported")
+    scope = report["scope"]
+    if scope["filters"]:
+        out.append(f"partial run: filters {scope['filters']}")
+    if scope["skipped_ids"]:
+        out.append(f"{len(scope['skipped_ids'])} question(s) skipped (cost cap)")
+    if scope["n_run"] != scope["suite_size"] and not scope["filters"] and not scope["skipped_ids"]:
+        out.append(f"partial run: {scope['n_run']} of {scope['suite_size']} questions")
+    if report["judge"]["mode"] == "fake":
+        out.append("faithfulness comes from the fake judge")
+    fp = report["fingerprint"]
+    if fp["status"] in ("mismatch", "missing-in-fixtures"):
+        out.append(f"warehouse fingerprint {fp['status']}")
+    if fp["status"] == "unverified" and report["target"] != "http":
+        out.append("warehouse fingerprint could not be verified")
+    if report["golden"]["fixtures_source_kind"] == "sample":
+        out.append("fixtures were generated from the synthetic sample data")
+    return out
+
+
 def build_report(
     output: RunOutput, questions: Sequence[EvalQuestion], meta: ReportMeta
 ) -> dict[str, Any]:
@@ -78,6 +141,12 @@ def build_report(
             f"{len(output.skipped_ids)} question(s) were NOT run because the cost cap was reached: "
             + ", ".join(output.skipped_ids[:10])
         )
+    scope = {
+        "suite_size": meta.suite_size,
+        "n_run": len(output.results),
+        "skipped_ids": list(output.skipped_ids),
+        "filters": {k: v for k, v in meta.filters.items() if v not in (None, [], ())},
+    }
     return {
         "schema_version": REPORT_SCHEMA_VERSION,
         "run_id": output.run_id,
@@ -88,7 +157,10 @@ def build_report(
         "agent_kind": meta.agent_kind,
         "target": meta.target,
         "config": meta.config.model_dump(mode="json"),
-        "effective": {"provider": meta.effective_provider, "model": meta.effective_model},
+        "requested": {"provider": meta.requested_provider, "model": meta.requested_model},
+        "effective": effective_identity(output.results),
+        "scope": scope,
+        "fingerprint": meta.fingerprint,
         "concurrency": meta.concurrency,
         "judge": {
             "mode": meta.judge_mode,
@@ -110,6 +182,7 @@ def build_report(
                 "category": q.category.value,
                 "difficulty": q.difficulty,
                 "expected_behavior": q.expected_behavior.value,
+                "alternatives": len(q.alternatives),
             }
             for q in questions
             if q.id in {r.question_id for r in output.results}
@@ -175,13 +248,23 @@ def _header_lines(report: Mapping[str, Any]) -> list[str]:
     onoff = {True: "on", False: "off"}
     judge_model = f" ({judge['model']})" if judge["model"] else ""
     label = f", label `{report['label']}`" if report["label"] else ""
+    fp = report["fingerprint"]
+    scope = report["scope"]
+    scope_text = (
+        "complete suite"
+        if not (scope["filters"] or scope["skipped_ids"])
+        else (f"PARTIAL: filters {scope['filters'] or 'none'}, {len(scope['skipped_ids'])} skipped")
+    )
     return [
         f"# Eval report {report['run_id']}",
         "",
         f"* Suite: **{report['suite']}** ({a['n']} questions), "
         f"golden set `{golden['sha256'][:12]}`",
+        f"* Scope: {scope_text} ({scope['n_run']} of {scope['suite_size']} questions run)",
         f"* Agent: **{report['agent_kind']}** via {report['target']}{label}",
-        f"* Provider / model: {eff['provider']} / {eff['model'] or 'default'}",
+        f"* Provider / model (from the answers): {eff['provider'] or 'n/a'} / "
+        f"{eff['model'] or 'n/a'}",
+        f"* Warehouse fingerprint: {fp['status']}",
         f"* Switches: semantic layer {onoff[cfg['use_semantic_layer']]}, "
         f"retries {onoff[cfg['enable_retries']]}, guardrails {onoff[cfg['enable_guardrails']]}, "
         f"prompt version {cfg['prompt_version'] or 'default'}",
@@ -210,7 +293,11 @@ def _headline_lines(a: Mapping[str, Any]) -> list[str]:
         "",
         "| metric | value |",
         "|---|---:|",
-        f"| accuracy (all questions) | **{pct(a['accuracy'])}** ({a['n_correct']}/{a['n']}) |",
+        f"| accuracy (headline, excludes ambiguous) | **{pct(a['accuracy'])}** "
+        f"({a['n_headline_correct']}/{a['n_headline']}) |",
+        f"| ambiguous questions (several readings accepted) | {_frac(a['ambiguous'])} |",
+        f"| accuracy (all questions, ambiguous included) | {pct(a['accuracy_all'])} "
+        f"({a['n_correct']}/{a['n']}) |",
         f"| execution accuracy (answerable) | {pct(ans['execution_accuracy'])} "
         f"({ans['correct']}/{ans['n']}) |",
         f"| refusal correctness (refuse + decline) | {_frac(ref)} |",
@@ -255,6 +342,9 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     lines = _header_lines(report)
     for note in report["notes"]:
         lines += [f"> **Note:** {note}", ""]
+    blockers = publish_blockers(report)
+    if blockers:
+        lines += [f"> **Not publishable:** {'; '.join(blockers)}", ""]
     lines += _headline_lines(a)
     lines += ["## Accuracy by category", "", *_group_table("category", a["by_category"]), ""]
     lines += ["## Accuracy by difficulty", "", *_group_table("difficulty", a["by_difficulty"]), ""]

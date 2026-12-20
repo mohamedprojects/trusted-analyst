@@ -15,6 +15,8 @@ _ISO_DATETIME = re.compile(
     r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$"
 )
 _NUMERIC = re.compile(r"^[+-]?\d+(\.\d+)?$")
+_QUARTER_A = re.compile(r"^(\d{4})[- ]?Q([1-4])$", re.IGNORECASE)
+_QUARTER_B = re.compile(r"^Q([1-4])[- ]?(\d{4})$", re.IGNORECASE)
 _MAX_NUMERIC_STR_DIGITS = 18  # longer digit strings are ids, not numbers
 
 
@@ -41,10 +43,18 @@ def to_jsonable(value: Any) -> Any:
 
 @dataclass(frozen=True)
 class Norm:
-    """A normalised cell. `kind` is one of none, bool, num, date, datetime, str."""
+    """A normalised cell.
+
+    `kind` is one of none, num, date, datetime, str. Booleans are numbers (true = 1, false = 0,
+    `from_bool` remembers the origin). `is_int` marks whole-number values that came from an
+    integer type (counts, years, hours, keys); the scorer compares those EXACTLY when they are
+    on the expected side.
+    """
 
     kind: str
     value: Any
+    is_int: bool = False
+    from_bool: bool = False
 
     def sort_key(self) -> tuple[str, str]:
         return (self.kind, "" if self.value is None else str(self.value))
@@ -65,17 +75,21 @@ def _norm_datetime(dt: datetime) -> Norm:
 def normalise(value: Any) -> Norm:
     """Normalise one cell for comparison.
 
-    Numbers (int, float, Decimal, short numeric strings) become floats; ISO dates and datetimes
-    (including strings like "2017-11", read as the first of the month) become dates, and a
-    datetime at midnight equals the date. Strings are stripped, case-folded and
-    whitespace-collapsed. NaN is null.
+    Numbers (int, float, Decimal, short numeric strings) become floats; booleans and the strings
+    "true"/"false" become 1.0/0.0; ISO dates and datetimes (including strings like "2017-11",
+    read as the first of the month, and quarter labels like "2017-Q1" or "Q1 2017", read as the
+    first day of the quarter) become dates, and a datetime at midnight equals the date. Strings
+    are stripped, case-folded and whitespace-collapsed. NaN is null. Years given as dates
+    ("2017-01-01") are NOT equal to the integer 2017: questions ask for "a 4-digit year".
     """
     if value is None:
         return NONE
     if isinstance(value, bool):
-        return Norm("bool", value)
-    if isinstance(value, int | Decimal):
-        return Norm("num", float(value))
+        return Norm("num", float(value), is_int=True, from_bool=True)
+    if isinstance(value, int):
+        return Norm("num", float(value), is_int=True)
+    if isinstance(value, Decimal):
+        return Norm("num", float(value), is_int=value.as_tuple().exponent == 0)
     if isinstance(value, float):
         return NONE if math.isnan(value) else Norm("num", value)
     if isinstance(value, datetime):
@@ -83,36 +97,48 @@ def normalise(value: Any) -> Norm:
     if isinstance(value, date):
         return Norm("date", value)
     if isinstance(value, str):
-        s = " ".join(value.split())
-        if not s:
-            return Norm("str", "")
-        try:
-            if _ISO_DATE.match(s):
-                return Norm("date", date.fromisoformat(s))
-            if _ISO_MONTH.match(s):
-                return Norm("date", date(int(s[:4]), int(s[5:7]), 1))
-            if _ISO_DATETIME.match(s):
-                return _norm_datetime(datetime.fromisoformat(s.replace("Z", "+00:00")))
-        except ValueError:
-            pass
-        if _NUMERIC.match(s) and len(s.lstrip("+-").replace(".", "")) <= _MAX_NUMERIC_STR_DIGITS:
-            return Norm("num", float(s))
-        low = s.casefold()
-        if low == "true":
-            return Norm("bool", True)
-        if low == "false":
-            return Norm("bool", False)
-        return Norm("str", low)
+        return _normalise_str(value)
     return Norm("str", " ".join(str(value).split()).casefold())
+
+
+def _normalise_str(value: str) -> Norm:
+    s = " ".join(value.split())
+    if not s:
+        return Norm("str", "")
+    try:
+        if _ISO_DATE.match(s):
+            return Norm("date", date.fromisoformat(s))
+        if _ISO_MONTH.match(s):
+            return Norm("date", date(int(s[:4]), int(s[5:7]), 1))
+        if _ISO_DATETIME.match(s):
+            return _norm_datetime(datetime.fromisoformat(s.replace("Z", "+00:00")))
+    except ValueError:
+        pass
+    qa = _QUARTER_A.match(s)
+    if qa:
+        return Norm("date", date(int(qa.group(1)), 3 * (int(qa.group(2)) - 1) + 1, 1))
+    qb = _QUARTER_B.match(s)
+    if qb:
+        return Norm("date", date(int(qb.group(2)), 3 * (int(qb.group(1)) - 1) + 1, 1))
+    if _NUMERIC.match(s) and len(s.lstrip("+-").replace(".", "")) <= _MAX_NUMERIC_STR_DIGITS:
+        return Norm("num", float(s), is_int="." not in s)
+    low = s.casefold()
+    if low in ("true", "false"):
+        return Norm("num", 1.0 if low == "true" else 0.0, is_int=True, from_bool=True)
+    return Norm("str", low)
 
 
 def numbers_close(a: float, b: float, rel_tol: float, abs_tol: float = 1e-9) -> bool:
     return abs(a - b) <= max(rel_tol * max(abs(a), abs(b)), abs_tol)
 
 
-def norms_equal(a: Norm, b: Norm, rel_tol: float) -> bool:
-    if a.kind != b.kind:
+def norms_equal(expected: Norm, actual: Norm, rel_tol: float) -> bool:
+    """Cell equality. Whole-number (integer-typed) EXPECTED values must match exactly; other
+    numbers match within the relative tolerance."""
+    if expected.kind != actual.kind:
         return False
-    if a.kind == "num":
-        return numbers_close(float(a.value), float(b.value), rel_tol)
-    return bool(a.value == b.value)
+    if expected.kind == "num":
+        if expected.is_int:
+            return bool(expected.value == actual.value)
+        return numbers_close(float(expected.value), float(actual.value), rel_tol)
+    return bool(expected.value == actual.value)

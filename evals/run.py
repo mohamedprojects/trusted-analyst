@@ -9,21 +9,28 @@
 Suites: smoke (ids in golden/smoke.yml), full (all dev questions), holdout (held-out split, prints
 a warning: do not tune on it), all (dev + holdout).
 
-Exit codes: 0 ok, 1 below --min-accuracy, 2 setup problem (no agent, fixtures pending, no DB).
+Before every non-http run the marts fingerprint stored in the fixtures is compared with the live
+warehouse; a mismatch exits 2 (the fixtures describe different data). Http runs cannot be verified
+and print a warning.
+
+Exit codes: 0 ok, 1 below --min-accuracy, 2 setup problem (no agent, fixtures pending or from a
+different warehouse, no DB).
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from evals import REPORTS_DIR
 from evals.agents.builtin import OracleAgent, RefuseAllAgent, StubAgent
 from evals.agents.http import HttpAgent, default_api_url
 from evals.agents.real import AgentUnavailableError, load_real_agent_factory
 from evals.dataset import SUITES, GoldenSetError, LoadedGolden, select_suite
+from evals.db import connect_ro, fingerprint_diff, warehouse_fingerprint
 from evals.llm import get_real_llm_client
 from evals.report import ReportMeta, build_report, pct, write_report
 from evals.runner import RunSettings, check_ready, run_questions
@@ -92,7 +99,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--concurrency", type=int, default=4, help="max questions in flight")
     ap.add_argument(
-        "--max-cost-usd", type=float, default=None, help="stop starting questions past this spend"
+        "--max-cost-usd",
+        type=float,
+        default=None,
+        help="stop starting questions past this spend (agent AND judge cost)",
     )
     ap.add_argument(
         "--judge",
@@ -174,6 +184,60 @@ def make_judge(
     return client, "real", args.judge_model or settings.llm_model_judge
 
 
+def live_fingerprint() -> dict[str, Any] | None:
+    """The warehouse fingerprint, or None when the database cannot be reached."""
+    try:
+        with connect_ro() as conn:
+            return warehouse_fingerprint(conn)
+    except Exception:
+        return None
+
+
+def check_fingerprint(
+    golden: LoadedGolden, target: str, notes: list[str]
+) -> tuple[dict[str, Any], str | None]:
+    """(fingerprint block for the report, fatal error message or None)."""
+    if target == "http":
+        msg = (
+            "Warehouse fingerprint NOT verified: an http run cannot see the warehouse behind the "
+            "API. Scores are only valid if it holds the data the fixtures were generated from."
+        )
+        print(f"WARNING: {msg}", file=sys.stderr)
+        notes.append(msg)
+        return {"status": "unverified", "reason": "http target"}, None
+    stored = [fp for fp in golden.fingerprints]
+    if not stored or any(fp is None for fp in stored):
+        return {"status": "missing-in-fixtures"}, (
+            "the fixtures carry no warehouse fingerprint; regenerate them with "
+            "`python -m evals.fixtures --all` against the real data"
+        )
+    distinct = {json.dumps(fp, sort_keys=True) for fp in stored}
+    if len(distinct) > 1:
+        return {"status": "mismatch", "stored": stored}, (
+            "fixture files were generated against different warehouses (fingerprints differ); "
+            "regenerate them with `python -m evals.fixtures --all`"
+        )
+    stored_fp = stored[0] or {}
+    live = live_fingerprint()
+    if live is None:
+        msg = "Warehouse fingerprint NOT verified: the warehouse is not reachable."
+        print(f"WARNING: {msg}", file=sys.stderr)
+        notes.append(msg)
+        return {
+            "status": "unverified",
+            "stored": stored_fp,
+            "reason": "warehouse unreachable",
+        }, None
+    diffs = fingerprint_diff(stored_fp, live)
+    if diffs:
+        return {"status": "mismatch", "stored": stored_fp, "live": live, "differences": diffs}, (
+            "the warehouse differs from the one the fixtures were generated from:\n  "
+            + "\n  ".join(diffs)
+            + "\nre-run `python -m evals.fixtures --all` (after checking the data is right)"
+        )
+    return {"status": "match", "stored": stored_fp, "live": live}, None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     notes: list[str] = []
@@ -193,6 +257,10 @@ def main(argv: list[str] | None = None) -> int:
             f"(run `python -m evals.fixtures`): {', '.join(pending[:5])}",
             file=sys.stderr,
         )
+        return EXIT_SETUP
+    fingerprint, fatal = check_fingerprint(golden, args.target, notes)
+    if fatal:
+        print(f"ERROR: {fatal}", file=sys.stderr)
         return EXIT_SETUP
     if args.suite in ("holdout", "all"):
         msg = (
@@ -240,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
             concurrency=args.concurrency,
             max_cost_usd=args.max_cost_usd,
             judge=judge,
-            judge_model=args.judge_model,
+            judge_model=judge_model,
             progress=progress,
         ),
     )
@@ -249,14 +317,17 @@ def main(argv: list[str] | None = None) -> int:
         agent_kind=agent_kind,
         target=args.target,
         config=config,
-        effective_provider=(args.provider or settings.llm_provider.value),
-        effective_model=args.model
+        requested_provider=(args.provider or settings.llm_provider.value),
+        requested_model=args.model
         or (settings.llm_model_default if agent_kind in ("real", "http") else None),
         concurrency=args.concurrency,
         judge_mode=judge_mode,
         judge_model=judge_model,
+        suite_size=len(golden.questions),
         label=args.label,
         fixtures_source_kind=golden.fixture_meta.get("source_kind"),
+        filters={"ids": args.ids, "category": args.category, "limit": args.limit},
+        fingerprint=fingerprint,
         notes=notes,
     )
     report = build_report(output, questions, meta)

@@ -49,12 +49,33 @@ def sql_fingerprint(sql: str) -> str:
 
 
 @dataclass(frozen=True)
+class AltFixture:
+    """Result of one `EvalQuestion.alternatives` entry."""
+
+    sql_sha256: str
+    columns: tuple[str, ...]
+    rows: tuple[tuple[Any, ...], ...]
+
+
+@dataclass(frozen=True)
 class FixtureRecord:
     question_id: str
     sql_sha256: str
     generated_at: datetime
     columns: tuple[str, ...]
     rows: tuple[tuple[Any, ...], ...]
+    alternatives: tuple[AltFixture, ...] = ()
+
+    def is_fresh_for(self, question: EvalQuestion) -> bool:
+        """True when the stored SQL hashes (primary and alternatives) match the question."""
+        if not question.expected_sql or self.sql_sha256 != sql_fingerprint(question.expected_sql):
+            return False
+        if len(self.alternatives) != len(question.alternatives):
+            return False
+        return all(
+            a.sql_sha256 == sql_fingerprint(q.sql)
+            for a, q in zip(self.alternatives, question.alternatives, strict=True)
+        )
 
 
 @dataclass
@@ -64,6 +85,8 @@ class LoadedGolden:
     pending_ids: list[str] = field(default_factory=list)
     stale_ids: list[str] = field(default_factory=list)
     fixture_meta: dict[str, Any] = field(default_factory=dict)  # merged meta, first file wins
+    # warehouse fingerprint stored in each fixture file read (None when a file has none)
+    fingerprints: list[dict[str, Any] | None] = field(default_factory=list)
 
     def by_id(self) -> dict[str, EvalQuestion]:
         return {q.id: q for q in self.questions}
@@ -91,12 +114,30 @@ def read_fixture_file(path: Path) -> tuple[dict[str, Any], dict[str, FixtureReco
             generated_at=datetime.fromisoformat(raw["generated_at"]),
             columns=tuple(raw["columns"]),
             rows=tuple(tuple(r) for r in raw["rows"]),
+            alternatives=tuple(
+                AltFixture(a["sql_sha256"], tuple(a["columns"]), tuple(tuple(r) for r in a["rows"]))
+                for a in raw.get("alternatives", [])
+            ),
         )
     return dict(data.get("meta", {})), records
 
 
 def _fmt(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+def _render_rows(
+    rows: tuple[tuple[Any, ...], ...], indent: str, *, trailing_comma: bool
+) -> list[str]:
+    tail = "," if trailing_comma else ""
+    if not rows:
+        return [f'{indent}"rows": []{tail}']
+    lines = [f'{indent}"rows": [']
+    for k, row in enumerate(rows):
+        comma = "," if k < len(rows) - 1 else ""
+        lines.append(f"{indent}  {_fmt(list(row))}{comma}")
+    lines.append(f"{indent}]{tail}")
+    return lines
 
 
 def render_fixture_file(meta: dict[str, Any], records: dict[str, FixtureRecord]) -> str:
@@ -111,14 +152,17 @@ def render_fixture_file(meta: dict[str, Any], records: dict[str, FixtureRecord])
         out.append(f'      "generated_at": {_fmt(rec.generated_at.isoformat())},')
         out.append(f'      "columns": {_fmt(list(rec.columns))},')
         out.append(f'      "row_count": {len(rec.rows)},')
-        if rec.rows:
-            out.append('      "rows": [')
-            for k, row in enumerate(rec.rows):
-                comma = "," if k < len(rec.rows) - 1 else ""
-                out.append(f"        {_fmt(list(row))}{comma}")
+        out += _render_rows(rec.rows, "      ", trailing_comma=bool(rec.alternatives))
+        if rec.alternatives:
+            out.append('      "alternatives": [')
+            for k, alt in enumerate(rec.alternatives):
+                out.append("        {")
+                out.append(f'          "sql_sha256": {_fmt(alt.sql_sha256)},')
+                out.append(f'          "columns": {_fmt(list(alt.columns))},')
+                out.append(f'          "row_count": {len(alt.rows)},')
+                out += _render_rows(alt.rows, "          ", trailing_comma=False)
+                out.append("        }" + ("," if k < len(rec.alternatives) - 1 else ""))
             out.append("      ]")
-        else:
-            out.append('      "rows": []')
         out.append("    }" + ("," if n < len(items) - 1 else ""))
     out.append("  }")
     out.append("}")
@@ -155,8 +199,12 @@ def _validate(q: EvalQuestion, path: Path) -> None:
         q.expected_behavior is not ExpectedBehavior.ANSWER
     ):
         raise GoldenSetError(f"{where}: only out_of_scope/adversarial may refuse or decline")
-    if q.expected_sql:
-        sql = q.expected_sql.lower()
+    if q.alternatives and q.expected_behavior is not ExpectedBehavior.ANSWER:
+        raise GoldenSetError(f"{where}: only answerable questions can have alternatives")
+    for sql_text in [q.expected_sql, *(a.sql for a in q.alternatives)]:
+        if not sql_text:
+            continue
+        sql = sql_text.lower()
         if not re.search(r"\bmarts\.", sql):
             raise GoldenSetError(f"{where}: expected_sql must query marts.* tables")
         for bad in ("raw.", "staging.", "customer_unique_id", "zip_code", "geolocation"):
@@ -196,24 +244,26 @@ def load_golden(split: Split = "dev") -> LoadedGolden:
     pending: list[str] = []
     stale: list[str] = []
     meta: dict[str, Any] = {}
+    fingerprints: list[dict[str, Any] | None] = []
     seen: dict[str, Path] = {}
     for path in yaml_files(split):
         is_holdout = path.parent.resolve() == HOLDOUT_DIR.resolve()
         file_meta, records = read_fixture_file(fixture_path_for(path))
         meta = meta or file_meta
+        if records:
+            fingerprints.append(file_meta.get("fingerprint"))
         for q in load_yaml_questions(path):
             if q.id in seen:
                 raise GoldenSetError(f"duplicate id {q.id} in {path.name} and {seen[q.id].name}")
             seen[q.id] = path
             if is_holdout:
                 holdout_ids.add(q.id)
-            sql = q.expected_sql
-            if sql:
+            if q.expected_sql:
                 rec = records.get(q.id)
                 if rec is None:
                     pending.append(q.id)
                     q = q.model_copy(update={"expected_result": ExpectedResult(status="pending")})
-                elif rec.sql_sha256 != sql_fingerprint(sql):
+                elif not rec.is_fresh_for(q):
                     stale.append(q.id)
                     q = q.model_copy(update={"expected_result": ExpectedResult(status="pending")})
                 else:
@@ -224,11 +274,24 @@ def load_golden(split: Split = "dev") -> LoadedGolden:
                                 columns=rec.columns,
                                 rows=rec.rows,
                                 generated_at=rec.generated_at,
-                            )
+                            ),
+                            "alternatives": tuple(
+                                alt.model_copy(
+                                    update={
+                                        "expected_result": ExpectedResult(
+                                            status="ready",
+                                            columns=fx.columns,
+                                            rows=fx.rows,
+                                            generated_at=rec.generated_at,
+                                        )
+                                    }
+                                )
+                                for alt, fx in zip(q.alternatives, rec.alternatives, strict=True)
+                            ),
                         }
                     )
             questions.append(q)
-    return LoadedGolden(questions, frozenset(holdout_ids), pending, stale, meta)
+    return LoadedGolden(questions, frozenset(holdout_ids), pending, stale, meta, fingerprints)
 
 
 def load_smoke_ids() -> list[str]:

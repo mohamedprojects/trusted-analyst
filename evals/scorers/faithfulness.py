@@ -104,12 +104,26 @@ def build_judge_message(question: str, answer: AgentAnswer) -> str:
         "assumptions": list(answer.assumptions),
         "metrics_used": list(answer.metrics_used),
     }
-    return (
-        f"<question>{question}</question>\n"
-        f"<evidence>{json.dumps(evidence, default=str, ensure_ascii=False)}</evidence>\n"
-        f"<answer>{answer.answer}</answer>\n"
-        "Grade the answer with the rubric. Reply with the JSON object only."
+    return json_document(
+        {"question": question, "evidence": evidence, "answer": answer.answer}, instruction=_TAIL
     )
+
+
+_TAIL = (
+    "Grade the `answer` against the `evidence` with the rubric. Reply with the JSON object only."
+)
+
+
+def json_document(payload: Mapping[str, Any], *, instruction: str = "") -> str:
+    """Serialise `payload` as ONE JSON document with `<`, `>` and `&` escaped as \\uXXXX.
+
+    Untrusted text (question, answer, result cells) therefore cannot contain a literal tag, a
+    closing quote of its own section or anything that looks like a second JSON reply: it stays
+    a string value inside the document. The instruction is the only text outside the JSON.
+    """
+    doc = json.dumps(payload, default=str, ensure_ascii=False)
+    doc = doc.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return f"{doc}\n\n{instruction}" if instruction else doc
 
 
 @dataclass(frozen=True)
@@ -216,12 +230,9 @@ class DeterministicJudge:
             text = self._replies.pop(0) if self._replies else "{}"
             return LLMResponse(text=text, usage=usage, stop_reason="end_turn")
         content = str(messages[-1]["content"])
-        ans = re.search(r"<answer>(.*?)</answer>", content, re.DOTALL)
-        ev = re.search(r"<evidence>(.*?)</evidence>", content, re.DOTALL)
-        answer_text = ans.group(1) if ans else ""
-        rows: list[Mapping[str, Any]] = []
-        if ev:
-            rows = json.loads(ev.group(1)).get("rows", [])
+        doc = json.JSONDecoder().raw_decode(content)[0]
+        answer_text = str(doc.get("answer", ""))
+        rows: list[Mapping[str, Any]] = doc.get("evidence", {}).get("rows", [])
         evidence_numbers = _numbers_in_rows(rows)
         unsupported = [
             n for n in _numbers(answer_text) if not any(_close(n, e) for e in evidence_numbers)
