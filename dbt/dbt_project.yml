@@ -18,7 +18,10 @@ models:
       +materialized: view
       +schema: staging
     intermediate:
-      +materialized: view
+      # Tables, not views: view -> view dependencies make concurrent `dbt build` rebuilds of
+      # existing objects deadlock (see dbt/README.md). Staging stays a view because it only
+      # reads raw tables, so nothing depends on it at the catalog level.
+      +materialized: table
       +schema: intermediate
     marts:
       +materialized: table
