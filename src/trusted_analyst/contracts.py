@@ -10,7 +10,7 @@ Sections:
   4. LLM usage + tool calls
   5. Agent request / config / answer
   6. Evaluation models
-  7. Protocols (interfaces): SqlExecutor, SemanticLayerClient, Tracer, Agent
+  7. Protocols (interfaces): SqlExecutor, SemanticLayerClient, Tracer, Agent, LLMClient
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
 
-CONTRACTS_VERSION = "0.1.0"
+CONTRACTS_VERSION = "0.2.0"
 
 
 class _Model(BaseModel):
@@ -406,6 +406,14 @@ class ToolCall(_Model):
     latency_ms: float = 0.0
 
 
+class LLMResponse(_Model):
+    """Result of a plain (no tool use) completion through `LLMClient.complete`."""
+
+    text: str
+    usage: LLMUsage
+    stop_reason: str | None = None
+
+
 # =============================================================================
 # 5. Agent request / config / answer
 # =============================================================================
@@ -577,6 +585,27 @@ class Tracer(Protocol):
 @runtime_checkable
 class Agent(Protocol):
     def ask(self, request: AskRequest) -> AgentAnswer: ...
+
+
+@runtime_checkable
+class LLMClient(Protocol):
+    """Plain-completion entry point of `agent/llm.py` (agent-engineer implements it).
+
+    Used by non-agent callers such as the eval judge. `role` picks the configured model
+    (Settings.llm_model_default / fast / judge) unless `model` overrides it. The agent loop's
+    tool use lives inside llm.py and is not part of this protocol.
+    """
+
+    def complete(
+        self,
+        *,
+        role: ModelRole,
+        system: str,
+        messages: Sequence[Mapping[str, Any]],
+        max_tokens: int = 1024,
+        temperature: float = 0.0,
+        model: str | None = None,
+    ) -> LLMResponse: ...
 
 
 # ----------------------------------------------------------------------------- no-op tracer

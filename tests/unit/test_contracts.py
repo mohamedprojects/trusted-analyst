@@ -126,3 +126,25 @@ def test_empty_langfuse_keys_do_not_enable_tracing(monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-x")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-x")
     assert Settings(_env_file=None).tracing_enabled  # type: ignore[call-arg]
+
+
+def test_llm_client_protocol_is_structural() -> None:
+    from trusted_analyst.contracts import LLMClient, LLMResponse, ModelRole
+
+    class _Echo:
+        def complete(
+            self,
+            *,
+            role: ModelRole,
+            system: str,
+            messages: object,
+            max_tokens: int = 1024,
+            temperature: float = 0.0,
+            model: str | None = None,
+        ) -> LLMResponse:
+            usage = LLMUsage(provider=LLMProvider.FAKE, model=model or role.value)
+            return LLMResponse(text=system, usage=usage)
+
+    client = _Echo()
+    assert isinstance(client, LLMClient)
+    assert client.complete(role=ModelRole.JUDGE, system="hi", messages=[]).text == "hi"
