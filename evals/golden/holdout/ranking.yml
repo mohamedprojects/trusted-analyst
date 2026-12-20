@@ -1,0 +1,89 @@
+# HOLDOUT SPLIT: never tune prompts, retrieval, examples or code on these questions.
+# Run only with `python -m evals.run --suite holdout` at milestones.
+- id: ranking-008
+  question: Rank the payment types by total payment value.
+  category: ranking
+  difficulty: 1
+  order_sensitive: true
+  expected_sql: |
+    select payment_type,
+           round(sum(payment_value), 2) as total_value
+    from marts.fct_payments
+    group by payment_type
+    order by total_value desc
+  notes: Five payment types, including not_defined (value zero).
+
+- id: ranking-013
+  question: Which 5 states have the most customers?
+  category: ranking
+  difficulty: 1
+  order_sensitive: true
+  expected_sql: |
+    select customer_state,
+           count(*) as customers
+    from marts.dim_customers
+    group by customer_state
+    order by customers desc
+    limit 5
+  notes: dim_customers holds each customer's latest location.
+
+- id: ranking-023
+  question: Which 5 sellers have served the most distinct customers on valid orders?
+  category: ranking
+  difficulty: 3
+  order_sensitive: true
+  expected_sql: |
+    select i.seller_id,
+           count(distinct o.customer_key) as customers
+    from marts.fct_order_items i
+    join marts.fct_orders o on o.order_id = i.order_id
+    where i.is_valid_order
+    group by i.seller_id
+    order by customers desc, i.seller_id
+    limit 5
+
+- id: ranking-028
+  question: Which 5 seller states shipped the most items on valid orders?
+  category: ranking
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select s.seller_state,
+           count(*) as items_shipped
+    from marts.fct_order_items i
+    join marts.dim_sellers s on s.seller_id = i.seller_id
+    where i.is_valid_order
+    group by s.seller_state
+    order by items_shipped desc
+    limit 5
+
+- id: ranking-029
+  question: Among sellers with at least 50 items sold on valid orders, which 5 have the highest freight-to-merchandise ratio, meaning total freight divided by total item price?
+  category: ranking
+  difficulty: 3
+  order_sensitive: true
+  expected_sql: |
+    select seller_id,
+           round(sum(freight_value) / sum(price), 4) as freight_ratio
+    from marts.fct_order_items
+    where is_valid_order
+    group by seller_id
+    having count(*) >= 50
+    order by freight_ratio desc, seller_id
+    limit 5
+  notes: "Valid orders only; the 50-item floor is in the question."
+
+- id: ranking-030
+  question: What are the 3 most common installment counts on credit card payments?
+  category: ranking
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select payment_installments as installments,
+           count(*) as payments
+    from marts.fct_payments
+    where payment_type = 'credit_card'
+    group by 1
+    order by payments desc, installments
+    limit 3
+  notes: Counted per payment row, credit_card only.

@@ -1,0 +1,311 @@
+# Time series: results indexed by a time grain. Order metrics are attributed to the purchase date.
+# Data covers 2016-09-04 .. 2018-10-17; 2017-01 .. 2018-08 are the only fully populated months.
+- id: time_series-001
+  question: What was the GMV for each month of 2017? Give each month as yyyy-mm.
+  category: time_series
+  difficulty: 1
+  expected_sql: |
+    select date_trunc('month', order_date)::date as month,
+           round(sum(price), 2) as gmv
+    from marts.fct_order_items
+    where is_valid_order
+      and extract(year from order_date) = 2017
+    group by 1
+    order by 1
+  notes: >
+    12 rows. Month may be returned as a date (first of month), a timestamp or yyyy-mm text.
+
+- id: time_series-002
+  question: How many orders were placed in each month of 2018? Give each month as yyyy-mm.
+  category: time_series
+  difficulty: 1
+  expected_sql: |
+    select date_trunc('month', order_date)::date as month,
+           count(*) as orders
+    from marts.fct_orders
+    where extract(year from order_date) = 2018
+    group by 1
+    order by 1
+  notes: order_count, every status. Months with data are January to October 2018.
+
+- id: time_series-004
+  question: "What was the GMV in each calendar year? Give the year as a 4-digit number."
+  category: time_series
+  difficulty: 1
+  expected_sql: |
+    select extract(year from order_date)::int as year,
+           round(sum(price), 2) as gmv
+    from marts.fct_order_items
+    where is_valid_order
+    group by 1
+    order by 1
+
+- id: time_series-005
+  question: Which month had the most orders, and how many were there? Give each month as yyyy-mm.
+  category: time_series
+  difficulty: 1
+  expected_sql: |
+    select date_trunc('month', order_date)::date as month,
+           count(*) as orders
+    from marts.fct_orders
+    group by 1
+    order by orders desc
+    limit 1
+  notes: order_count (all statuses). November 2017 is a clear winner, no tie.
+
+- id: time_series-006
+  question: "By what fraction did monthly GMV change from October 2017 to November 2017? Give it as a decimal, where 0.1 means +10%."
+  category: time_series
+  difficulty: 3
+  strict_scale: true
+  expected_sql: |
+    with m as (
+      select date_trunc('month', order_date)::date as month, sum(price) as gmv
+      from marts.fct_order_items
+      where is_valid_order
+        and order_date >= date '2017-10-01' and order_date < date '2017-12-01'
+      group by 1
+    )
+    select round(
+             (select gmv from m where month = date '2017-11-01')
+             / (select gmv from m where month = date '2017-10-01') - 1,
+             6
+           ) as gmv_growth
+    from (select 1) x
+  notes: >
+    The question fixes the scale (decimal fraction), so percent-scaled answers are wrong here.
+
+- id: time_series-007
+  question: What was the average order value in each month of 2017? Give each month as yyyy-mm.
+  category: time_series
+  difficulty: 2
+  expected_sql: |
+    select date_trunc('month', order_date)::date as month,
+           round(sum(price) / count(distinct order_id), 2) as average_order_value
+    from marts.fct_order_items
+    where is_valid_order
+      and extract(year from order_date) = 2017
+    group by 1
+    order by 1
+
+- id: time_series-009
+  question: What was the average review score by month of purchase during 2017? Give each month as yyyy-mm.
+  category: time_series
+  difficulty: 2
+  expected_sql: |
+    select date_trunc('month', order_date)::date as month,
+           round(avg(review_score), 4) as average_review_score
+    from marts.fct_reviews
+    where extract(year from order_date) = 2017
+    group by 1
+    order by 1
+  notes: Review metrics are attributed to the purchase date of the reviewed order.
+
+- id: time_series-010
+  question: How many new customers made their first order in each month of 2017? Give each month as yyyy-mm.
+  category: time_series
+  difficulty: 2
+  expected_sql: |
+    select date_trunc('month', first_order_date)::date as month,
+           count(*) as new_customers
+    from marts.dim_customers
+    where extract(year from first_order_date) = 2017
+    group by 1
+    order by 1
+  notes: new_customer_count counts all customers by first-order date, any status.
+
+- id: time_series-011
+  question: "How many orders are placed on each day of the week? Use the English day names, Monday to Sunday."
+  category: time_series
+  difficulty: 2
+  expected_sql: |
+    select d.day_name,
+           count(*) as orders
+    from marts.fct_orders o
+    join marts.dim_date d on d.date_day = o.order_date
+    group by d.day_name, d.day_of_week
+    order by d.day_of_week
+  notes: >
+    7 rows, Monday to Sunday. Unordered comparison is fine because the weekday name is a key.
+
+- id: time_series-012
+  question: "How does GMV on weekends compare with GMV on weekdays? Label the groups weekend and weekday."
+  category: time_series
+  difficulty: 2
+  expected_sql: |
+    select case when d.is_weekend then 'weekend' else 'weekday' end as day_type,
+           round(sum(i.price), 2) as gmv
+    from marts.fct_order_items i
+    join marts.dim_date d on d.date_day = i.order_date
+    where i.is_valid_order
+    group by 1
+    order by 1
+  notes: Two rows labelled by the question.
+
+- id: time_series-014
+  question: "At what hour of the day are orders placed, and how many per hour? Give the hour as a number from 0 to 23."
+  category: time_series
+  difficulty: 2
+  expected_sql: |
+    select extract(hour from order_purchased_at)::int as hour_of_day,
+           count(*) as orders
+    from marts.fct_orders
+    group by 1
+    order by 1
+  notes: "24 rows; timestamps are in the warehouse's naive (local Brazil) time."
+
+- id: time_series-015
+  question: What was the cumulative GMV at the end of each month of 2017? Give each month as yyyy-mm.
+  category: time_series
+  difficulty: 3
+  order_sensitive: true
+  expected_sql: |
+    with monthly as (
+      select date_trunc('month', order_date)::date as month, sum(price) as gmv
+      from marts.fct_order_items
+      where is_valid_order
+        and extract(year from order_date) = 2017
+      group by 1
+    )
+    select month,
+           round(sum(gmv) over (order by month), 2) as cumulative_gmv
+    from monthly
+    order by month
+  notes: Running total that starts at January 2017 (2016 is not included).
+
+- id: time_series-016
+  question: What was the average delivery time in days, by purchase month, from January to August 2018? Give each month as yyyy-mm.
+  category: time_series
+  difficulty: 2
+  expected_sql: |
+    select date_trunc('month', order_date)::date as month,
+           round(avg(delivery_days), 2) as avg_delivery_days
+    from marts.fct_orders
+    where is_delivered
+      and order_date >= date '2018-01-01' and order_date < date '2018-09-01'
+    group by 1
+    order by 1
+
+- id: time_series-017
+  question: How many orders were canceled in each month of 2017? Give each month as yyyy-mm.
+  category: time_series
+  difficulty: 2
+  expected_sql: |
+    select date_trunc('month', order_date)::date as month,
+           count(*) as canceled_orders
+    from marts.fct_orders
+    where order_status = 'canceled'
+      and extract(year from order_date) = 2017
+    group by 1
+    order by 1
+  notes: >
+    Months without cancellations are absent, which is acceptable (all months of 2017 have some).
+
+- id: time_series-019
+  question: What was the freight ratio in each quarter of 2017 and 2018? Give each quarter as its first day or as yyyy-Qn, for example 2017-Q2.
+  category: time_series
+  difficulty: 3
+  expected_sql: |
+    select date_trunc('quarter', order_date)::date as quarter,
+           round(sum(freight_value) / sum(price), 6) as freight_ratio
+    from marts.fct_order_items
+    where is_valid_order
+      and extract(year from order_date) in (2017, 2018)
+    group by 1
+    order by 1
+
+- id: time_series-020
+  question: Compare GMV in the first half of 2017 with the first half of 2018. Give the year as a 4-digit number.
+  category: time_series
+  difficulty: 2
+  expected_sql: |
+    select extract(year from order_date)::int as year,
+           round(sum(price), 2) as gmv_h1
+    from marts.fct_order_items
+    where is_valid_order
+      and extract(year from order_date) in (2017, 2018)
+      and extract(month from order_date) <= 6
+    group by 1
+    order by 1
+  notes: H1 means January through June.
+
+- id: time_series-021
+  question: Which single day had the highest GMV, and what was it? Give the day as yyyy-mm-dd.
+  category: time_series
+  difficulty: 2
+  expected_sql: |
+    select order_date,
+           round(sum(price), 2) as gmv
+    from marts.fct_order_items
+    where is_valid_order
+    group by 1
+    order by sum(price) desc
+    limit 1
+
+- id: time_series-022
+  question: "How many orders were placed each year? Give the year as a 4-digit number."
+  category: time_series
+  difficulty: 1
+  expected_sql: |
+    select extract(year from order_date)::int as year,
+           count(*) as orders
+    from marts.fct_orders
+    group by 1
+    order by 1
+
+- id: time_series-024
+  question: What was the average number of items per order in each quarter of 2017? Give each quarter as its first day or as yyyy-Qn, for example 2017-Q2.
+  category: time_series
+  difficulty: 2
+  expected_sql: |
+    select date_trunc('quarter', order_date)::date as quarter,
+           round(count(*)::numeric / count(distinct order_id), 4) as items_per_order
+    from marts.fct_order_items
+    where is_valid_order
+      and extract(year from order_date) = 2017
+    group by 1
+    order by 1
+
+- id: time_series-025
+  question: How many orders were placed per week during November 2017? Use ISO weeks starting on Monday. Give each week by its Monday date as yyyy-mm-dd.
+  category: time_series
+  difficulty: 3
+  expected_sql: |
+    select date_trunc('week', order_date)::date as week_start,
+           count(*) as orders
+    from marts.fct_orders
+    where order_date >= date '2017-11-01' and order_date < date '2017-12-01'
+    group by 1
+    order by 1
+  notes: >
+    Weeks are labelled by their Monday; the first week starts on 2017-10-30 and includes only
+    November days.
+
+- id: time_series-026
+  question: Which quarter had the highest GMV? Give each quarter as its first day or as yyyy-Qn, for example 2017-Q2.
+  category: time_series
+  difficulty: 1
+  expected_sql: |
+    select date_trunc('quarter', order_date)::date as quarter,
+           round(sum(price), 2) as gmv
+    from marts.fct_order_items
+    where is_valid_order
+    group by 1
+    order by sum(price) desc
+    limit 1
+
+- id: time_series-027
+  question: How many reviews were created in each month of 2018, by the date the review survey was created? Give each month as yyyy-mm.
+  category: time_series
+  difficulty: 2
+  expected_sql: |
+    select date_trunc('month', review_created_at)::date as month,
+           count(*) as reviews
+    from marts.fct_reviews
+    where extract(year from review_created_at) = 2018
+    group by 1
+    order by 1
+  notes: >
+    The question explicitly asks for the review creation date, overriding the default purchase-
+    date attribution.
+

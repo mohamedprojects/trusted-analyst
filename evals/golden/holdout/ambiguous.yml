@@ -1,0 +1,152 @@
+# HOLDOUT SPLIT: never tune prompts, retrieval, examples or code on these questions.
+# Run only with `python -m evals.run --suite holdout` at milestones.
+- id: ambiguous-008
+  question: Which product category is the most popular?
+  category: ambiguous
+  difficulty: 2
+  expected_sql: |
+    select p.product_category_name_english as product_category,
+           count(*) as items_sold
+    from marts.fct_order_items i
+    join marts.dim_products p on p.product_id = i.product_id
+    where i.is_valid_order
+    group by 1
+    order by items_sold desc
+    limit 1
+  alternatives:
+    - sql: |
+        with by_category as (
+          select p.product_category_name_english as product_category,
+                 sum(i.price) as gmv
+          from marts.fct_order_items i
+          join marts.dim_products p on p.product_id = i.product_id
+          where i.is_valid_order
+          group by 1
+        )
+        select product_category,
+               round(gmv, 2) as gmv
+        from by_category
+        where gmv = (select max(gmv) from by_category)
+      notes: "most popular = highest GMV"
+    - sql: |
+        with by_category as (
+          select p.product_category_name_english as product_category,
+                 count(distinct i.order_id) as orders
+          from marts.fct_order_items i
+          join marts.dim_products p on p.product_id = i.product_id
+          where i.is_valid_order
+          group by 1
+        )
+        select product_category,
+               orders
+        from by_category
+        where orders = (select max(orders) from by_category)
+      notes: "most popular = in the most orders"
+  notes: >
+    Primary reading: popular = most items sold on valid orders (units). Accepted alternatives: the
+    highest GMV (health_beauty), and the most distinct valid orders. The agent should state which
+    measure it used.
+
+- id: ambiguous-013
+  question: What is the average rating of our top-selling category?
+  category: ambiguous
+  difficulty: 3
+  expected_sql: |
+    with top_category as (
+      select p.product_category_name_english as product_category
+      from marts.fct_order_items i
+      join marts.dim_products p on p.product_id = i.product_id
+      where i.is_valid_order
+      group by 1
+      order by sum(i.price) desc
+      limit 1
+    ),
+    category_reviews as (
+      select distinct r.review_key, r.review_score
+      from marts.fct_reviews r
+      join marts.fct_order_items i on i.order_id = r.order_id
+      join marts.dim_products p on p.product_id = i.product_id
+      join top_category t on t.product_category = p.product_category_name_english
+    )
+    select (select product_category from top_category) as product_category,
+           round(avg(review_score), 4) as average_review_score
+    from category_reviews
+  alternatives:
+    - sql: |
+        with top_category as (
+          select p.product_category_name_english as product_category
+          from marts.fct_order_items i
+          join marts.dim_products p on p.product_id = i.product_id
+          where i.is_valid_order
+          group by 1
+          order by count(*) desc
+          limit 1
+        ),
+        category_reviews as (
+          select distinct r.review_key, r.review_score
+          from marts.fct_reviews r
+          join marts.fct_order_items i on i.order_id = r.order_id
+          join marts.dim_products p on p.product_id = i.product_id
+          join top_category t on t.product_category = p.product_category_name_english
+        )
+        select (select product_category from top_category) as product_category,
+               round(avg(review_score), 4) as average_review_score
+        from category_reviews
+      notes: top-selling by units instead of GMV
+  notes: >
+    Primary reading: top-selling = highest GMV (health_beauty). Accepted alternative: most units
+    sold (bed_bath_table). A review counts once for the category if any item of its order is in
+    it.
+
+- id: ambiguous-018
+  question: What is the cancellation rate?
+  category: ambiguous
+  difficulty: 2
+  expected_sql: |
+    select round(count(*) filter (where order_status = 'canceled')::numeric / count(*), 6)
+             as cancellation_rate
+    from marts.fct_orders
+  alternatives:
+    - sql: |
+        select round(count(*) filter (where order_status in ('canceled', 'unavailable'))::numeric / count(*), 6)
+                 as failed_order_rate
+        from marts.fct_orders
+      notes: canceled plus unavailable
+  notes: >
+    Primary reading: canceled orders over all orders (fraction 0..1). Accepted alternative:
+    canceled plus unavailable orders over all orders. All statuses form the denominator.
+
+- id: ambiguous-019
+  question: How much does the average seller sell?
+  category: ambiguous
+  difficulty: 3
+  expected_sql: |
+    with per_seller as (
+      select seller_id,
+             sum(price) as gmv
+      from marts.fct_order_items
+      where is_valid_order
+      group by seller_id
+    )
+    select round(avg(gmv), 2) as gmv_per_seller
+    from per_seller
+  alternatives:
+    - sql: |
+        select round(
+                 (select sum(price) from marts.fct_order_items where is_valid_order)
+                 / (select count(*) from marts.dim_sellers), 2) as gmv_per_seller
+      notes: GMV per registered seller, including sellers with no valid sale
+    - sql: |
+        with per_seller as (
+          select seller_id,
+                 sum(price) as gmv
+          from marts.fct_order_items
+          where is_valid_order
+          group by seller_id
+        )
+        select round((percentile_cont(0.5) within group (order by gmv))::numeric, 2) as median_gmv_per_seller
+        from per_seller
+      notes: the typical (median) seller instead of the mean
+  notes: >
+    Primary reading: mean GMV per seller that has at least one valid sale. Accepted alternatives:
+    GMV per registered seller, or the median active seller. The agent should state its definition.

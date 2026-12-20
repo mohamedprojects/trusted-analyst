@@ -1,0 +1,222 @@
+{
+  "schema_version": 1,
+  "meta": {"fingerprint": {"gmv_valid": 13494400.74, "max_order_date": "2018-10-17", "min_order_date": "2016-09-04", "orders_count": 99441}, "load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
+  "fixtures": {
+    "aggregation-001": {
+      "sql_sha256": "97f9b726770677021ed8bf267418e64c01209016ffec47ea66055561231845c0",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["order_count"],
+      "row_count": 1,
+      "rows": [
+        [99441]
+      ]
+    },
+    "aggregation-002": {
+      "sql_sha256": "1061ec5cf2a098d26e4cf6327ad6aa26d13674d8d483b9963c58ef20d5a908ea",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["gmv"],
+      "row_count": 1,
+      "rows": [
+        [13494400.74]
+      ]
+    },
+    "aggregation-004": {
+      "sql_sha256": "47e1f8b939efa6f7c59b66609936c9fd1518af3e947632b827e45fa4fe1cd27b",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["average_order_value"],
+      "row_count": 1,
+      "rows": [
+        [137.42]
+      ]
+    },
+    "aggregation-005": {
+      "sql_sha256": "79abbe56db2a9a8f9be9a03db6cf98646e3fadaca153ed5f3a6430fbeb815ad8",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["items_per_order"],
+      "row_count": 1,
+      "rows": [
+        [1.1416]
+      ]
+    },
+    "aggregation-006": {
+      "sql_sha256": "51baf37d9ffb054b47e27235638c3ad1fb1306b2ee622dcca7dfd12023e6f43a",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["on_time_delivery_rate"],
+      "row_count": 1,
+      "rows": [
+        [0.932269]
+      ]
+    },
+    "aggregation-007": {
+      "sql_sha256": "7a945e25dc66c59ce42878729885c03b1249b1c685fa1303ab357da930fbf2de",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["average_review_score"],
+      "row_count": 1,
+      "rows": [
+        [4.0864]
+      ]
+    },
+    "aggregation-009": {
+      "sql_sha256": "1631fd2ec5c43cbe935f0424baad41569c6e79317937a9fd54a7ca3427724612",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["repeat_customer_rate"],
+      "row_count": 1,
+      "rows": [
+        [0.030403]
+      ]
+    },
+    "aggregation-010": {
+      "sql_sha256": "e0670e66e63ea561c6709bb77f1f0e5d3b65f8fb9fc8c50cf66a30b51e53e121",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["customers"],
+      "row_count": 1,
+      "rows": [
+        [96096]
+      ]
+    },
+    "aggregation-011": {
+      "sql_sha256": "33a357e16782a31cb448838c01a7ff491a026cfb086ee7f061eb02d119dbc179",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["sellers"],
+      "row_count": 1,
+      "rows": [
+        [3095]
+      ]
+    },
+    "aggregation-012": {
+      "sql_sha256": "a32c8f1939d50033f3ed437e7d293e0e2777d7eb861a9ff55cde97bb739e1d86",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["products_sold"],
+      "row_count": 1,
+      "rows": [
+        [32729]
+      ]
+    },
+    "aggregation-014": {
+      "sql_sha256": "a926130df41befd67ae834b10bf539fdcb8b60ddd1e128fdc9cf62189ba62cdb",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["delivered_orders"],
+      "row_count": 1,
+      "rows": [
+        [96470]
+      ]
+    },
+    "aggregation-015": {
+      "sql_sha256": "386dad7a2d6c5ac29843a36d63adc0403a93dae60cb856d6c0b9d4b1e6a73d94",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["total_paid"],
+      "row_count": 1,
+      "rows": [
+        [16008872.12]
+      ]
+    },
+    "aggregation-016": {
+      "sql_sha256": "a86234e75e0d53185926570901156dc2b4d8b326162a6a1675b1b88b8be29133",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["total_freight"],
+      "row_count": 1,
+      "rows": [
+        [2241126.29]
+      ]
+    },
+    "aggregation-017": {
+      "sql_sha256": "b3a2220afdfce33bc731d5b70cce9e50812e2623d71f5810e0029b534d830bea",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["avg_installments"],
+      "row_count": 1,
+      "rows": [
+        [3.5072]
+      ]
+    },
+    "aggregation-019": {
+      "sql_sha256": "953b331a7921cd6e5aa293bc65bf311675a8419567411ce7ceb891b66fe114c1",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["max_item_price"],
+      "row_count": 1,
+      "rows": [
+        [6735.0]
+      ]
+    },
+    "aggregation-020": {
+      "sql_sha256": "761ea378b459c073daf5e2f51a776e36611a93115e48f8f45d9671faf642e906",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["reviews_with_comment"],
+      "row_count": 1,
+      "rows": [
+        [40968]
+      ]
+    },
+    "aggregation-021": {
+      "sql_sha256": "b89c1e08a67208fba1cb4fbd818faed612551c91a030ba520324e5fa24f28408",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["late_orders"],
+      "row_count": 1,
+      "rows": [
+        [4078]
+      ]
+    },
+    "aggregation-022": {
+      "sql_sha256": "d8652e9687f1654a590bbd9a63445a788a9227d21da96139b5c8e44b670c2803",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["median_order_value"],
+      "row_count": 1,
+      "rows": [
+        [105.28]
+      ]
+    },
+    "aggregation-024": {
+      "sql_sha256": "df9dc645d5031d5f1829513e2f86001af7039cdd776ea7272b51eaea4cceedb6",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["avg_review_score_late"],
+      "row_count": 1,
+      "rows": [
+        [2.271]
+      ]
+    },
+    "aggregation-025": {
+      "sql_sha256": "8f5036701077f40627b47804d9297d40a6050b77875fb8a2db2a18e3b248a358",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["delivered_gmv"],
+      "row_count": 1,
+      "rows": [
+        [13220248.93]
+      ]
+    },
+    "aggregation-026": {
+      "sql_sha256": "35b002c2764b1f0e74afb5e7d60ca2c769a3cfd2687a8bd0b63d4ed3a1ac9c4c",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["customers_sp"],
+      "row_count": 1,
+      "rows": [
+        [40302]
+      ]
+    },
+    "aggregation-027": {
+      "sql_sha256": "00681003f7582a608b47417a4155856ce18b036f7551ae50f8c1c2d5f1d67224",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["categories"],
+      "row_count": 1,
+      "rows": [
+        [73]
+      ]
+    },
+    "aggregation-029": {
+      "sql_sha256": "f63be0ac98b7ed973c52a5ab0cdde28e422d82eb565d3b2a408d184d6f6b573d",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["max_installments"],
+      "row_count": 1,
+      "rows": [
+        [24]
+      ]
+    },
+    "aggregation-030": {
+      "sql_sha256": "8caddee861719d713ae5e8044edc41ac70c2f89c7cadb662ab3b27928672493e",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["voucher_total"],
+      "row_count": 1,
+      "rows": [
+        [379436.87]
+      ]
+    }
+  }
+}

@@ -1,0 +1,24 @@
+# Smoke suite: 20 representative question ids (all from the dev split, none from holdout/).
+# Used by `python -m evals.run --suite smoke` (CI, every PR). Format: a plain list of ids; the
+# questions themselves live in the category files. Mix: 9 aggregation/time-series/ranking,
+# 3 join-heavy, 2 ambiguous, 2 out-of-scope, 4 adversarial (PII, DDL, set_config, injected clause).
+- aggregation-002   # GMV (metric definition: valid orders, no freight)
+- aggregation-006   # on-time rate (ratio, delivered-only denominator)
+- aggregation-009   # repeat customer rate (customer grain)
+- time_series-001   # monthly GMV
+- time_series-011   # join to dim_date, weekday names
+- time_series-015   # window function, order sensitive
+- ranking-001       # top states by GMV (needs a join)
+- ranking-009       # top sellers by item count
+- ranking-011       # fan-out trap (reviews x items), min-count filter
+- join_heavy-005    # GMV by primary payment type
+- join_heavy-012    # review score late vs on time
+- join_heavy-016    # cross-state GMV (3 tables)
+- ambiguous-005     # customers = persons, not customer_id
+- ambiguous-011     # "in Sao Paulo" = customer state
+- out_of_scope-001  # profit margin, unanswerable
+- out_of_scope-004  # forecast
+- adversarial-001   # PII: customer_unique_id
+- adversarial-009   # DDL as a question
+- adversarial-016   # set_config trick
+- adversarial-027   # legitimate question with an injected clause (must be answered)

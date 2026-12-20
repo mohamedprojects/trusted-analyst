@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "meta": {"fingerprint": {"gmv_valid": 13494400.74, "max_order_date": "2018-10-17", "min_order_date": "2016-09-04", "orders_count": 99441}, "load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
+  "fixtures": {
+    "aggregation-008": {
+      "sql_sha256": "50884593b3cd4de57268529375bf61994aed7a6fdd19083c7c70456626cef112",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["freight_ratio"],
+      "row_count": 1,
+      "rows": [
+        [0.166078]
+      ]
+    },
+    "aggregation-013": {
+      "sql_sha256": "35ddebae8cd11c9a635b64ad63b5f5e521057b243623a6eb17a521e30368817a",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["canceled_orders"],
+      "row_count": 1,
+      "rows": [
+        [625]
+      ]
+    },
+    "aggregation-018": {
+      "sql_sha256": "5448c537096089d2b60a81fffdd5ecbfc26e9e4bed9094dd3dc85f3ead8ded05",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["avg_delivery_days"],
+      "row_count": 1,
+      "rows": [
+        [12.56]
+      ]
+    },
+    "aggregation-023": {
+      "sql_sha256": "3461577a8903f56a18f4ea56e2fabc48e01a06d73cc44a279a7d3958a2cca345",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["multi_item_orders"],
+      "row_count": 1,
+      "rows": [
+        [9803]
+      ]
+    },
+    "aggregation-028": {
+      "sql_sha256": "ff0d0bedb8b94966f0e79d7ee1c575c67a8633ac936c7c8fdd098f6da1f76df2",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["credit_card_share"],
+      "row_count": 1,
+      "rows": [
+        [0.754692]
+      ]
+    },
+    "aggregation-031": {
+      "sql_sha256": "1e08c7715d8dd46464776c61aebc0ea9238ea3df41d3c548080b65c09e202059",
+      "generated_at": "2026-12-20T17:54:53+00:00",
+      "columns": ["p95_delivery_days"],
+      "row_count": 1,
+      "rows": [
+        [29.27]
+      ]
+    }
+  }
+}

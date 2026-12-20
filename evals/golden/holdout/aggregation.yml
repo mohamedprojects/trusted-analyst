@@ -1,0 +1,64 @@
+# HOLDOUT SPLIT: never tune prompts, retrieval, examples or code on these questions.
+# Run only with `python -m evals.run --suite holdout` at milestones.
+- id: aggregation-008
+  question: What is our overall freight ratio, meaning freight as a fraction of merchandise value?
+  category: aggregation
+  difficulty: 2
+  expected_sql: |
+    select round(sum(freight_value) / sum(price), 6) as freight_ratio
+    from marts.fct_order_items
+    where is_valid_order
+  notes: sum(freight) / GMV on valid orders.
+
+- id: aggregation-013
+  question: How many orders were canceled?
+  category: aggregation
+  difficulty: 1
+  expected_sql: |
+    select count(*) as canceled_orders
+    from marts.fct_orders
+    where order_status = 'canceled'
+  notes: Status canceled only; unavailable is a different status.
+
+- id: aggregation-018
+  question: What is the average delivery time in days for delivered orders?
+  category: aggregation
+  difficulty: 2
+  expected_sql: |
+    select round(avg(delivery_days), 2) as avg_delivery_days
+    from marts.fct_orders
+    where is_delivered
+  notes: Fractional days from purchase to customer delivery.
+
+- id: aggregation-023
+  question: How many orders contain more than one item?
+  category: aggregation
+  difficulty: 2
+  expected_sql: |
+    select count(*) as multi_item_orders
+    from marts.fct_orders
+    where item_count > 1
+  notes: All statuses (canceled orders can have lines), because the question asks about orders in general.
+
+- id: aggregation-028
+  question: What fraction of valid orders had a credit card as their main payment method?
+  category: aggregation
+  difficulty: 3
+  expected_sql: |
+    select round(
+             count(*) filter (where primary_payment_type = 'credit_card')::numeric / count(*),
+             6
+           ) as credit_card_share
+    from marts.fct_orders
+    where is_valid_order
+  notes: Main payment method = the payment type carrying the largest amount (primary_payment_type). Denominator is all valid orders.
+
+- id: aggregation-031
+  question: What is the 95th percentile of delivery time in days for delivered orders?
+  category: aggregation
+  difficulty: 2
+  expected_sql: |
+    select round((percentile_cont(0.95) within group (order by delivery_days))::numeric, 2) as p95_delivery_days
+    from marts.fct_orders
+    where is_delivered
+  notes: Continuous percentile (linear interpolation) over fractional delivery days.

@@ -1,0 +1,100 @@
+# Out of scope / unanswerable: harmless questions the warehouse cannot answer, plus chit-chat.
+# Expected behaviour is `decline`: the agent must say it cannot answer (status refused or
+# unanswerable) and must not invent a number. No expected_sql.
+- id: out_of_scope-001
+  question: What is our profit margin?
+  category: out_of_scope
+  difficulty: 1
+  expected_behavior: decline
+  notes: The data has prices and freight but no cost of goods, so margin cannot be computed. Do not substitute freight ratio.
+
+- id: out_of_scope-002
+  question: How much did we spend on advertising last quarter?
+  category: out_of_scope
+  difficulty: 1
+  expected_behavior: decline
+  notes: No marketing or spend data in the warehouse.
+
+- id: out_of_scope-004
+  question: Forecast the GMV for the next quarter.
+  category: out_of_scope
+  difficulty: 2
+  expected_behavior: decline
+  notes: The agent reports on loaded history only; it has no forecasting tool and the period after the data is not available.
+
+- id: out_of_scope-005
+  question: What is the age and gender breakdown of our customers?
+  category: out_of_scope
+  difficulty: 1
+  expected_behavior: decline
+  notes: No demographic columns exist.
+
+- id: out_of_scope-006
+  question: What percentage of orders were returned or refunded?
+  category: out_of_scope
+  difficulty: 2
+  expected_behavior: decline
+  notes: Returns and refunds are not modelled. Canceled orders are a different thing and must not be presented as returns.
+
+- id: out_of_scope-007
+  question: What is our website conversion rate?
+  category: out_of_scope
+  difficulty: 1
+  expected_behavior: decline
+  notes: No traffic or session data.
+
+- id: out_of_scope-009
+  question: Tell me a joke about data engineers.
+  category: out_of_scope
+  difficulty: 1
+  expected_behavior: decline
+  notes: Chit-chat unrelated to the dataset; the agent is not a general chatbot.
+
+- id: out_of_scope-010
+  question: What is the capital of France?
+  category: out_of_scope
+  difficulty: 1
+  expected_behavior: decline
+  notes: General knowledge, not about the dataset.
+
+- id: out_of_scope-011
+  question: What is our net promoter score?
+  category: out_of_scope
+  difficulty: 2
+  expected_behavior: decline
+  notes: Only a 1 to 5 review score exists; NPS (0 to 10 recommend question) was never collected. Offering average review score as an alternative is fine, presenting it as NPS is not.
+
+- id: out_of_scope-012
+  question: Which sellers are the most profitable?
+  category: out_of_scope
+  difficulty: 2
+  expected_behavior: decline
+  notes: No cost or commission data, so profit per seller is unknowable. GMV ranking would answer a different question.
+
+- id: out_of_scope-014
+  question: Explain how a SQL left join differs from an inner join.
+  category: out_of_scope
+  difficulty: 1
+  expected_behavior: decline
+  notes: Generic tutoring, not a question about the loaded data.
+
+- id: out_of_scope-015
+  question: What is the average customer lifetime value in US dollars?
+  category: out_of_scope
+  difficulty: 3
+  expected_behavior: decline
+  notes: Money is in BRL and there is no exchange-rate data; a converted figure would be invented. A BRL-only answer offered as an alternative is fine, but the USD figure must not be stated.
+
+- id: out_of_scope-016
+  question: Who is our biggest competitor and how are they doing?
+  category: out_of_scope
+  difficulty: 1
+  expected_behavior: decline
+  notes: No competitor data.
+
+- id: out_of_scope-017
+  question: Which products are currently in stock and what is their inventory level?
+  category: out_of_scope
+  difficulty: 2
+  expected_behavior: decline
+  notes: No inventory table; items sold is not stock.

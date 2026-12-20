@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "meta": {"fingerprint": {"gmv_valid": 13494400.74, "max_order_date": "2018-10-17", "min_order_date": "2016-09-04", "orders_count": 99441}, "load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
+  "fixtures": {
+    "ranking-008": {
+      "sql_sha256": "8c3f9ed917fcf194b69deb575c09cb8237ed8730f3f8197ad82a2be7d8e3ebff",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["payment_type", "total_value"],
+      "row_count": 5,
+      "rows": [
+        ["credit_card", 12542084.19],
+        ["boleto", 2869361.27],
+        ["voucher", 379436.87],
+        ["debit_card", 217989.79],
+        ["not_defined", 0.0]
+      ]
+    },
+    "ranking-013": {
+      "sql_sha256": "3a4ffcfd20664bab5048c5cbbd65c021a3d433fe2addd394c7a92624ca34a7b0",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["customer_state", "customers"],
+      "row_count": 5,
+      "rows": [
+        ["SP", 40296],
+        ["RJ", 12381],
+        ["MG", 11252],
+        ["RS", 5276],
+        ["PR", 4879]
+      ]
+    },
+    "ranking-023": {
+      "sql_sha256": "959d2c98f83a0e607c29df2496abfa57c8b36fb538368e8bd96f4a3d0d430f17",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["seller_id", "customers"],
+      "row_count": 5,
+      "rows": [
+        ["6560211a19b47992c3666cc44a7e94c0", 1817],
+        ["4a3ca9315b744ce9f8e9374361493884", 1790],
+        ["cc419e0650a3c5ba77189a1882b7556a", 1648],
+        ["1f50f920176fa81dab994f9023523100", 1387],
+        ["955fee9216a65b617aa5c0531780ce60", 1281]
+      ]
+    },
+    "ranking-028": {
+      "sql_sha256": "9cba7507e7d27d68ebe538d7febb02a9e6ad46c35d664eab98ee85be9df934f5",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["seller_state", "items_shipped"],
+      "row_count": 5,
+      "rows": [
+        ["SP", 79945],
+        ["MG", 8774],
+        ["PR", 8638],
+        ["RJ", 4794],
+        ["SC", 4050]
+      ]
+    },
+    "ranking-029": {
+      "sql_sha256": "c04c007c21b61203826b59471252d097ec33549c0cd682b9c2c71af01278d1a0",
+      "generated_at": "2026-12-20T17:54:53+00:00",
+      "columns": ["seller_id", "freight_ratio"],
+      "row_count": 5,
+      "rows": [
+        ["20cb7c2fde3e5bf10f0bbe7394e1c6a9", 0.9263],
+        ["b76dba6c951ab00dc4edf0a1aa88037e", 0.896],
+        ["128639473a139ac0f3e5f5ade55873a5", 0.8217],
+        ["8b321bb669392f5163d04c59e235e066", 0.8073],
+        ["92eb0f42c21942b6552362b9b114707d", 0.755]
+      ]
+    },
+    "ranking-030": {
+      "sql_sha256": "a18826f8973cc7dc173fc6d8b3170069314a75433b7ca8b01a5bed078f8d80bf",
+      "generated_at": "2026-12-20T17:54:53+00:00",
+      "columns": ["installments", "payments"],
+      "row_count": 3,
+      "rows": [
+        [1, 25455],
+        [2, 12413],
+        [3, 10461]
+      ]
+    }
+  }
+}
