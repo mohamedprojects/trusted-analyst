@@ -10,6 +10,11 @@ pass/fail of the real agent's smoke run.
 
 Checks against a recorded baseline (all must hold):
 
+0. Same system under test: the report must be publishable (`evals.report.publish_blockers` empty:
+   complete suite, anthropic answers, no test agent, real or no judge, verified warehouse) and
+   must match the baseline in agent kind, effective provider and model, the semantic-layer /
+   retries / guardrails switches and the judge mode. A different model or switch is a different
+   experiment, not a regression. (There is deliberately no flag for partial CI subsets.)
 1. Same golden set: `golden.sha256` and the number of questions must equal the baseline's.
    Otherwise the numbers are not comparable and the check FAILS (exit 2): re-record the baseline
    in the same PR that changes the golden set.
@@ -60,6 +65,27 @@ def _headline_ids(report: dict[str, Any]) -> set[str]:
     return {qid for qid, q in report["questions"].items() if q["category"] != "ambiguous"}
 
 
+_SWITCHES = ("use_semantic_layer", "enable_retries", "enable_guardrails")
+
+
+def _context_mismatches(report: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
+    """Differences in who/what produced the report vs the baseline (empty: comparable)."""
+    out: list[str] = []
+    eff = report["effective"]
+    pairs = [
+        ("agent kind", report["agent_kind"], baseline.get("agent_kind")),
+        ("provider", eff["provider"], baseline.get("provider")),
+        ("model", eff["model"], baseline.get("model")),
+        ("judge mode", report["judge"]["mode"], baseline.get("judge_mode")),
+    ]
+    base_cfg = baseline.get("config") or {}
+    pairs += [(sw, report["config"][sw], base_cfg.get(sw)) for sw in _SWITCHES]
+    out += [
+        f"{name}: report {got!r} vs baseline {want!r}" for name, got, want in pairs if got != want
+    ]
+    return out
+
+
 def compare(
     report: dict[str, Any], baseline: dict[str, Any], max_drop_points: float
 ) -> tuple[int, str]:
@@ -76,6 +102,19 @@ def compare(
         return EXIT_OK, (
             f"NOTICE: baseline is a placeholder, nothing to compare. Smoke accuracy is {pct(acc)}. "
             "Record one with --update-baseline once the real agent produces a smoke report."
+        )
+    blockers = publish_blockers(report)
+    if blockers:
+        return EXIT_ERROR, (
+            "NOT COMPARABLE: the report cannot be used for a regression check: "
+            + "; ".join(blockers)
+        )
+    mismatches = _context_mismatches(report, baseline)
+    if mismatches:
+        return EXIT_ERROR, (
+            "NOT COMPARABLE: the report was produced differently from the baseline ("
+            + "; ".join(mismatches)
+            + "). Re-record the baseline if the change is intended."
         )
     n = report["aggregates"]["n"]
     if baseline.get("golden_sha256") != report["golden"]["sha256"] or baseline.get("n") != n:
@@ -127,6 +166,7 @@ def write_baseline(report: dict[str, Any], report_path: Path, path: Path) -> dic
         "provider": report["effective"]["provider"],
         "model": report["effective"]["model"],
         "judge_mode": report["judge"]["mode"],
+        "config": {sw: report["config"][sw] for sw in _SWITCHES},
         "fingerprint": report["fingerprint"].get("stored"),
         "recorded_at": datetime.now(UTC).replace(microsecond=0).isoformat(),
         "report": shown,

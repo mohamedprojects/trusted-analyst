@@ -97,6 +97,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=True,
         help="experiment 4: --no-guardrails (evals only)",
     )
+    ap.add_argument(
+        "--warehouse-verified",
+        action="store_true",
+        help="http target only: you checked that the API's warehouse is the one the fixtures "
+        "came from (`python -m evals.fixtures --verify` against it); recorded in the report",
+    )
     ap.add_argument("--concurrency", type=int, default=4, help="max questions in flight")
     ap.add_argument(
         "--max-cost-usd",
@@ -194,9 +200,15 @@ def live_fingerprint() -> dict[str, Any] | None:
 
 
 def check_fingerprint(
-    golden: LoadedGolden, target: str, notes: list[str]
+    golden: LoadedGolden, target: str, notes: list[str], *, operator_verified: bool = False
 ) -> tuple[dict[str, Any], str | None]:
     """(fingerprint block for the report, fatal error message or None)."""
+    if target == "http" and operator_verified:
+        notes.append(
+            "Warehouse fingerprint not checked by the harness: the operator stated "
+            "(--warehouse-verified) that the API's warehouse matches the fixtures."
+        )
+        return {"status": "operator-verified", "reason": "--warehouse-verified"}, None
     if target == "http":
         msg = (
             "Warehouse fingerprint NOT verified: an http run cannot see the warehouse behind the "
@@ -258,7 +270,9 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return EXIT_SETUP
-    fingerprint, fatal = check_fingerprint(golden, args.target, notes)
+    fingerprint, fatal = check_fingerprint(
+        golden, args.target, notes, operator_verified=args.warehouse_verified
+    )
     if fatal:
         print(f"ERROR: {fatal}", file=sys.stderr)
         return EXIT_SETUP

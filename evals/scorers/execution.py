@@ -18,8 +18,11 @@ Comparison rules (also in evals/golden/README.md):
 4. Row order is ignored unless `order_sensitive`. Rows are matched one-to-one (bipartite matching
    within groups that share the same non-numeric cells), so duplicates must appear equally often
    and a tolerance can never let one answer row stand in for two expected rows.
-5. The answer must contain exactly the expected rows. Answers truncated at the row cap fail when
-   the expected result is longer.
+5. The answer must contain exactly the expected rows. A truncated answer (cut at the row cap)
+   fails when the expected result is longer OR as long as the cap: it may hide further rows.
+   An extra numeric column that is the expected column rescaled (x100 or /100) or differs from it
+   by at most 5% (but is not a plain duplicate) is a hedge ("gmv_items, gmv_with_freight") and
+   fails the answer.
 6. `EvalQuestion.alternatives` list other accepted readings of an ambiguous question; the answer is
    correct if it matches the primary result or any alternative.
 7. An expected result that is not `ready` is an error (run `python -m evals.fixtures`).
@@ -33,6 +36,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from evals.values import Norm, normalise, norms_equal
+from trusted_analyst.contracts import ROWS_IN_ANSWER_CAP
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -41,6 +45,7 @@ if TYPE_CHECKING:
 
 MAX_COLUMN_ASSIGNMENTS = 500
 MAX_EXTRA_NUMERIC_COLUMNS = 1
+HEDGE_REL_TOL = 0.05  # an extra numeric column this close to an expected one is a hedge
 
 Row = tuple[Norm, ...]
 
@@ -164,6 +169,48 @@ def _is_numeric_column(col: list[Norm]) -> bool:
     return kinds == {"num"}
 
 
+def _hedges(expected: list[Norm], extra: list[Norm], tol: float) -> bool:
+    """True when `extra` is a numeric column that shadows `expected` without being a duplicate:
+    the same values rescaled by 100 or 1/100, or within HEDGE_REL_TOL of them."""
+    if len(expected) != len(extra) or not _is_numeric_column(expected):
+        return False
+    if not _is_numeric_column(extra) or _profile_equal(expected, extra, tol):
+        return False  # not numeric, or a plain duplicate of the expected column
+
+    def close(a: list[Norm], b: list[Norm], rel: float) -> bool:
+        sa, sb = sorted(a, key=_col_sort_key), sorted(b, key=_col_sort_key)
+        return all(
+            x.kind == y.kind == "num"
+            and abs(x.value - y.value) <= rel * max(abs(x.value), abs(y.value)) + 1e-9
+            for x, y in zip(sa, sb, strict=True)
+            if x.kind != "none" and y.kind != "none"
+        )
+
+    scaled_up = [_scale_cell_by(n, 100.0) for n in expected]
+    scaled_down = [_scale_cell_by(n, 0.01) for n in expected]
+    return (
+        close(expected, extra, HEDGE_REL_TOL)
+        or close(scaled_up, extra, tol)
+        or close(scaled_down, extra, tol)
+    )
+
+
+def _scale_cell_by(n: Norm, factor: float) -> Norm:
+    return Norm("num", n.value * factor) if n.kind == "num" else n
+
+
+def _hedging_extra(
+    exp_cols: list[list[Norm]], act_cols: list[list[Norm]], mapping: tuple[int, ...], tol: float
+) -> str | None:
+    for i in sorted(set(range(len(act_cols))) - set(mapping)):
+        for j, exp_col in enumerate(exp_cols):
+            if _hedges(exp_col, act_cols[i], tol):
+                return (
+                    f"extra numeric column {i} hedges expected column {j} (rescaled or within 5%)"
+                )
+    return None
+
+
 def compare_tables(
     expected_columns: Sequence[str],
     expected_rows: Sequence[Sequence[Any]],
@@ -184,7 +231,7 @@ def compare_tables(
     ) -> ExecutionVerdict:
         return ExecutionVerdict(match, reason, mapping, len(exp), len(act))
 
-    if actual_truncated and len(act) < len(exp):
+    if actual_truncated and (len(act) < len(exp) or len(exp) >= ROWS_IN_ANSWER_CAP):
         return verdict(
             False,
             "answer rows truncated at the cap",
@@ -259,6 +306,9 @@ def compare_tables(
                 if mapping == tuple(range(n_exp)) and n_act == n_exp
                 else "reordered/extra columns"
             )
+            hedge = _hedging_extra(exp_cols, act_cols, mapping, tolerance)
+            if hedge:
+                return verdict(False, hedge)
             note = f"match ({kind}{', percent scale' if scaled_any else ''})"
             return verdict(
                 True,

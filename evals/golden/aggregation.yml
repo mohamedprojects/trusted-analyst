@@ -173,7 +173,6 @@
   question: What is the median order value, items plus freight, among valid orders?
   category: aggregation
   difficulty: 3
-  numeric_tolerance: 0.02
   expected_sql: |
     select round((percentile_cont(0.5) within group (order by order_value))::numeric, 2)
              as median_order_value

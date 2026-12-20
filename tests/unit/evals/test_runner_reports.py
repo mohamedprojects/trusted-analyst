@@ -748,3 +748,95 @@ def test_markdown_renders_when_everything_failed() -> None:
     md = render_markdown(rep)
     assert "0.0%" in md
     assert "n/a" in md
+
+
+# ----------------------------------------------------------------------------- review 2: gates
+
+
+def test_judge_providers_are_recorded_and_must_be_anthropic(tmp_path: Path) -> None:
+    from evals.scorers.faithfulness import DeterministicJudge
+
+    class NamedJudge(DeterministicJudge):
+        provider = LLMProvider.OPENAI_COMPAT
+
+        def complete(self, **kwargs: Any) -> Any:
+            resp = super().complete(**kwargs)
+            usage = resp.usage.model_copy(update={"provider": self.provider, "model": "judge-x"})
+            return resp.model_copy(update={"usage": usage})
+
+    qs = smoke_questions(4)
+    settings = RunSettings(concurrency=1, judge=NamedJudge())
+    rep = make_report(
+        DigitAgent(), qs=qs, settings=settings, judge_mode="real", judge_model="judge-x"
+    )
+    assert rep["judge"]["providers_seen"] == ["openai_compat"]
+    assert rep["judge"]["models_seen"] == ["judge-x"]
+    assert any("judge calls came from" in b for b in publish_blockers(rep))
+    NamedJudge.provider = LLMProvider.ANTHROPIC
+    ok = make_report(DigitAgent(), qs=qs, settings=settings, judge_mode="real")
+    assert ok["judge"]["providers_seen"] == ["anthropic"]
+    assert publish_blockers(ok) == []
+
+
+def test_an_unverified_http_run_is_not_publishable_until_the_operator_vouches(
+    tmp_path: Path,
+) -> None:
+    http = make_report(ScriptedAgent(), target="http", fingerprint={"status": "unverified"})
+    assert any("--warehouse-verified" in b for b in publish_blockers(http))
+    vouched = make_report(
+        ScriptedAgent(), target="http", fingerprint={"status": "operator-verified"}
+    )
+    assert publish_blockers(vouched) == []
+
+
+def test_http_cli_flag_records_the_operators_statement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    from evals import run as eval_run
+    from evals.agents.http import HttpAgent
+
+    monkeypatch.setattr(
+        eval_run,
+        "HttpAgent",
+        lambda url: HttpAgent(url, transport=httpx.MockTransport(lambda r: httpx.Response(500))),
+    )
+    argv = ["--suite", "smoke", "--target", "http", "--judge", "off", "--limit", "1"]
+    argv += ["--out-dir", str(tmp_path), "--quiet", "--warehouse-verified"]
+    assert eval_run.main(argv) == 0
+    (path,) = tmp_path.glob("eval_*.json")
+    assert load_report(path)["fingerprint"]["status"] == "operator-verified"
+
+
+def test_regression_requires_the_same_system_as_the_baseline(tmp_path: Path) -> None:
+    base = record_baseline(tmp_path)
+    assert check(smoke_report(tmp_path), base) == 0
+    # a test agent (oracle) is not even publishable
+    assert check(smoke_report(tmp_path, agent_kind="oracle"), base) == 2
+    # a different model is a different experiment
+    other = make_report(DigitAgent(model="claude-haiku-5-5"), qs=smoke_questions(), label="haiku")
+    p, _ = write_report(other, tmp_path)
+    assert check(p, base) == 2
+    # a different switch
+    cfg = make_report(
+        DigitAgent(), qs=smoke_questions(), config=AgentRunConfig(use_semantic_layer=False)
+    )
+    p2, _ = write_report(cfg, tmp_path)
+    assert check(p2, base) == 2
+    # a different judge mode
+    j = make_report(DigitAgent(), qs=smoke_questions(), judge_mode="real", judge_model="m")
+    p3, _ = write_report(j, tmp_path)
+    assert check(p3, base) == 2
+    # partial or unverified reports cannot be compared
+    assert check(smoke_report(tmp_path, filters={"limit": 5}), base) == 2
+    assert check(smoke_report(tmp_path, fingerprint={"status": "unverified"}), base) == 2
+
+
+def test_placeholder_baseline_still_lets_ci_pass_with_a_fake_agent(tmp_path: Path) -> None:
+    placeholder = tmp_path / "baseline.json"
+    placeholder.write_text(
+        json.dumps({"schema_version": 2, "status": "placeholder", "accuracy": None}),
+        encoding="utf-8",
+    )
+    assert check(smoke_report(tmp_path, agent_kind="oracle"), placeholder) == 0

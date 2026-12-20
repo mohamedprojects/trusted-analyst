@@ -121,13 +121,24 @@ def publish_blockers(report: Mapping[str, Any]) -> list[str]:
         out.append(f"{len(scope['skipped_ids'])} question(s) skipped (cost cap)")
     if scope["n_run"] != scope["suite_size"] and not scope["filters"] and not scope["skipped_ids"]:
         out.append(f"partial run: {scope['n_run']} of {scope['suite_size']} questions")
-    if report["judge"]["mode"] == "fake":
+    judge = report["judge"]
+    if judge["mode"] == "fake":
         out.append("faithfulness comes from the fake judge")
+    if judge["mode"] == "real" and set(judge.get("providers_seen", [])) != {"anthropic"}:
+        shown = ", ".join(judge.get("providers_seen", [])) or "none"
+        out.append(f"judge calls came from provider(s) {shown}; only anthropic is reported")
     fp = report["fingerprint"]
     if fp["status"] in ("mismatch", "missing-in-fixtures"):
         out.append(f"warehouse fingerprint {fp['status']}")
-    if fp["status"] == "unverified" and report["target"] != "http":
-        out.append("warehouse fingerprint could not be verified")
+    if fp["status"] == "unverified":
+        out.append(
+            "warehouse fingerprint could not be verified"
+            + (
+                " (http run: pass --warehouse-verified once you checked it)"
+                if report["target"] == "http"
+                else ""
+            )
+        )
     if report["golden"]["fixtures_source_kind"] == "sample":
         out.append("fixtures were generated from the synthetic sample data")
     return out
@@ -168,6 +179,10 @@ def build_report(
         "judge": {
             "mode": meta.judge_mode,
             "model": meta.judge_model,
+            "providers_seen": sorted(
+                {r.judge_usage.provider.value for r in output.results if r.judge_usage}
+            ),
+            "models_seen": sorted({r.judge_usage.model for r in output.results if r.judge_usage}),
             "rubric_version": RUBRIC_VERSION,
             "rubric_sha256": rubric_sha256(),
         },

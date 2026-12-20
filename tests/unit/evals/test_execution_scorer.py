@@ -317,3 +317,38 @@ def test_committed_count_fixtures_fail_when_off_by_one() -> None:
         assert isinstance(n, int), qid
         off = _answer_from_fixture(exp.columns, [(n + 1,)])
         assert not score_execution(q, off).match, qid
+
+
+def test_hedging_extra_numeric_column_fails() -> None:
+    exp = [("a", 100.0), ("b", 200.0)]
+    ok = cmp(exp, [("a", 100.0), ("b", 200.0)], exp_cols=("k", "g"), act_cols=("k", "g"))
+    assert ok.match
+    # gmv with and without freight side by side: within 5% of the expected column
+    hedge = [("a", 100.0, 104.0), ("b", 200.0, 208.0)]
+    v = cmp(exp, hedge, exp_cols=("k", "g"), act_cols=("k", "g", "g2"))
+    assert not v.match
+    assert "hedges" in v.reason
+    # the expected column rescaled by 100 or 1/100 is a hedge too
+    scaled = [("a", 100.0, 10000.0), ("b", 200.0, 20000.0)]
+    assert not cmp(exp, scaled, exp_cols=("k", "g"), act_cols=("k", "g", "g2")).match
+    down = [("a", 100.0, 1.0), ("b", 200.0, 2.0)]
+    assert not cmp(exp, down, exp_cols=("k", "g"), act_cols=("k", "g", "g2")).match
+    # an unrelated extra numeric column, and a plain duplicate, are fine
+    other = [("a", 100.0, 7.0), ("b", 200.0, 3.0)]
+    assert cmp(exp, other, exp_cols=("k", "g"), act_cols=("k", "g", "n")).match
+    dup = [("a", 100.0, 100.0), ("b", 200.0, 200.0)]
+    assert cmp(exp, dup, exp_cols=("k", "g"), act_cols=("k", "g", "again")).match
+    # more than 5% away is not a hedge
+    far = [("a", 100.0, 130.0), ("b", 200.0, 260.0)]
+    assert cmp(exp, far, exp_cols=("k", "g"), act_cols=("k", "g", "x")).match
+
+
+def test_truncated_answers_fail_when_the_expected_result_reaches_the_cap() -> None:
+    from trusted_analyst.contracts import ROWS_IN_ANSWER_CAP
+
+    n = ROWS_IN_ANSWER_CAP
+    rows = [(i,) for i in range(n)]
+    assert cmp(rows, rows).match
+    assert not cmp(rows, rows, actual_truncated=True).match  # as long as the cap: may hide more
+    short = [(i,) for i in range(5)]
+    assert cmp(short, short, actual_truncated=True).match  # shorter than the cap: complete
