@@ -148,3 +148,28 @@ def test_llm_client_protocol_is_structural() -> None:
     client = _Echo()
     assert isinstance(client, LLMClient)
     assert client.complete(role=ModelRole.JUDGE, system="hi", messages=[]).text == "hi"
+
+
+def test_eval_question_v03_fields() -> None:
+    from trusted_analyst.contracts import (
+        AGENT_FACTORY,
+        LLM_CLIENT_FACTORY,
+        AlternativeAnswer,
+        ToolCall,
+        ToolName,
+    )
+
+    q = EvalQuestion(
+        id="ambiguous-001",
+        question="best sellers?",
+        category=EvalCategory.AMBIGUOUS,
+        difficulty=2,
+        alternatives=(AlternativeAnswer(sql="select 1"),),
+    )
+    assert q.numeric_tolerance == 0.001
+    assert q.strict_scale is False
+    assert q.alternatives[0].expected_result is None
+    call = ToolCall(name=ToolName.RUN_SQL, input={}, output_summary="blocked")
+    assert call.blocked_by_guardrail is False
+    assert AGENT_FACTORY.endswith(":create_agent")
+    assert LLM_CLIENT_FACTORY.endswith(":create_llm_client")

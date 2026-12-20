@@ -208,6 +208,13 @@ services:
       AGENT_SQL_REPAIR_RETRIES: ${AGENT_SQL_REPAIR_RETRIES:-2}
       SQL_ROW_LIMIT: ${SQL_ROW_LIMIT:-1000}
       SQL_STATEMENT_TIMEOUT_S: ${SQL_STATEMENT_TIMEOUT_S:-10}
+      API_ALLOW_RUN_CONFIG_OVERRIDES: ${API_ALLOW_RUN_CONFIG_OVERRIDES:-false}
+      API_RATE_LIMIT_REQUESTS: ${API_RATE_LIMIT_REQUESTS:-30}
+      API_RATE_LIMIT_WINDOW_S: ${API_RATE_LIMIT_WINDOW_S:-60}
+      API_CORS_ORIGINS: ${API_CORS_ORIGINS:-}
+      API_LOG_QUESTIONS: ${API_LOG_QUESTIONS:-false}
+      API_REQUEST_TIMEOUT_S: ${API_REQUEST_TIMEOUT_S:-120}
+      API_MAX_BODY_BYTES: ${API_MAX_BODY_BYTES:-16384}
       LANGFUSE_HOST: http://langfuse-web:3000
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-local-dev}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-local-dev}
@@ -232,6 +239,9 @@ services:
     command: ["streamlit", "run", "ui/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
     environment:
       API_URL: http://api:8000
+      # Used to build trace links that open in the USER's browser, so it must be the
+      # host-reachable Langfuse address, not the internal compose hostname.
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-http://localhost:3000}
     depends_on:
       api:
         condition: service_healthy

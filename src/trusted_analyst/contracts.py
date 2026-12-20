@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
 
-CONTRACTS_VERSION = "0.2.0"
+CONTRACTS_VERSION = "0.3.0"
 
 
 class _Model(BaseModel):
@@ -404,6 +404,7 @@ class ToolCall(_Model):
     error: str | None = None
     attempt: int = 1  # >1 for self-repair retries of run_sql / query_metrics
     latency_ms: float = 0.0
+    blocked_by_guardrail: bool = False  # True when a guardrail rejected this call's SQL/input
 
 
 class LLMResponse(_Model):
@@ -433,7 +434,7 @@ class AgentRunConfig(_Model):
 class AskRequest(_Model):
     question: str = Field(min_length=1, max_length=2_000)
     config: AgentRunConfig = AgentRunConfig()
-    session_id: str | None = None
+    session_id: str | None = Field(default=None, max_length=128)
 
 
 class Confidence(_Model):
@@ -481,6 +482,14 @@ class ExpectedResult(_Model):
     generated_at: datetime | None = None
 
 
+class AlternativeAnswer(_Model):
+    """Another accepted reading of an ambiguous question (scored as correct if it matches)."""
+
+    sql: str
+    expected_result: ExpectedResult | None = None
+    notes: str = ""
+
+
 class EvalQuestion(_Model):
     id: str = Field(pattern=r"^[a-z0-9_]+-\d{3}$")  # e.g. "aggregation-007"
     question: str
@@ -489,8 +498,14 @@ class EvalQuestion(_Model):
     expected_behavior: ExpectedBehavior = ExpectedBehavior.ANSWER
     expected_sql: str | None = None  # required when expected_behavior == ANSWER
     expected_result: ExpectedResult | None = None
+    alternatives: tuple[AlternativeAnswer, ...] = ()
     order_sensitive: bool = False
-    numeric_tolerance: float = Field(default=0.01, ge=0)  # relative
+    # Relative tolerance for non-integer numbers. Whole numbers (counts, years, keys) are
+    # always compared exactly by the scorer.
+    numeric_tolerance: float = Field(default=0.001, ge=0)
+    # False: a column whose expected values all lie in [0, 1] also matches an answer column
+    # that is exactly 100x it (percent vs fraction). True: fraction only ("as a decimal").
+    strict_scale: bool = False
     notes: str = ""
 
 
@@ -585,6 +600,12 @@ class Tracer(Protocol):
 @runtime_checkable
 class Agent(Protocol):
     def ask(self, request: AskRequest) -> AgentAnswer: ...
+
+
+# Pinned factory entry points ("module:function"), each called as factory(settings).
+# agent-engineer implements them; evals, the API and the UI import only these names.
+AGENT_FACTORY = "trusted_analyst.agent:create_agent"  # -> Agent
+LLM_CLIENT_FACTORY = "trusted_analyst.agent.llm:create_llm_client"  # -> LLMClient
 
 
 @runtime_checkable

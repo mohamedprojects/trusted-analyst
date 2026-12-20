@@ -2560,7 +2560,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "sqlglot", specifier = ">=25" },
-    { name = "streamlit", marker = "extra == 'ui'", specifier = ">=1.38" },
+    { name = "streamlit", marker = "extra == 'ui'", specifier = ">=1.50" },
     { name = "tenacity", specifier = ">=8.2" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]
