@@ -9,8 +9,8 @@ import pytest
 
 from evals.agents.builtin import OracleAgent
 from evals.dataset import load_golden, select_suite
-from evals.db import connect_admin, connect_ro, run_select
-from evals.fixtures import execute_question, latest_load_info
+from evals.db import connect_admin, connect_ro, fingerprint_diff, run_select, warehouse_fingerprint
+from evals.fixtures import execute_question, latest_load_info, verify_fixtures
 from evals.runner import RunSettings, run_questions
 
 if TYPE_CHECKING:
@@ -73,3 +73,23 @@ def test_golden_sql_runs_as_the_read_only_role(ro: Conn) -> None:
         run_select(ro, "create table marts.eval_should_not_exist as select 1 as x")
     with pytest.raises(psycopg.Error):
         run_select(ro, "select * from raw._load_metadata")
+
+
+def test_live_warehouse_matches_the_fingerprint_stored_with_the_fixtures(ro: Conn) -> None:
+    stored = select_suite("all").fingerprints
+    assert stored
+    live = warehouse_fingerprint(ro)
+    for fp in stored:
+        assert fp is not None
+        assert fingerprint_diff(fp, live) == []
+
+
+def test_fixtures_verify_finds_no_drift_including_alternatives(ro: Conn) -> None:
+    assert verify_fixtures(ro) == []
+
+
+def test_oracle_scores_ambiguous_questions_on_the_primary_reading(ro: Conn) -> None:
+    by_id = select_suite("full").by_id()
+    qs = [by_id[i] for i in ("ambiguous-004", "ambiguous-010", "ambiguous-015", "ambiguous-017")]
+    out = run_questions(qs, lambda: OracleAgent(qs), RunSettings(concurrency=2))
+    assert all(r.scores.correct for r in out.results)

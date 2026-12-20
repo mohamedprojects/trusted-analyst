@@ -177,3 +177,148 @@ def test_build_records_flags_empty_results_and_sql_errors(monkeypatch, tmp_path)
 
 def test_check_mode_passes_for_the_committed_set() -> None:
     assert fixtures.check_fixtures() == []
+
+
+# ---------------------------------------------------------- alternatives, fingerprint, verify
+
+ALT_YML = (
+    "- id: ambiguous-001\n  question: q\n  category: ambiguous\n  difficulty: 1\n"
+    "  expected_sql: select 1 as n from marts.fct_orders\n"
+    "  alternatives:\n"
+    "    - sql: select 2 as n from marts.fct_orders\n"
+    "      notes: other reading\n"
+)
+
+
+def fake_execute(conn: object, sql: str) -> tuple[tuple[str, ...], tuple[tuple[Any, ...], ...]]:
+    return ("n",), ((int(sql.split()[1]),),)
+
+
+def test_build_records_fills_alternative_results_with_their_own_hash(monkeypatch, tmp_path) -> None:
+    yml = tmp_path / "ambiguous.yml"
+    yml.write_text(ALT_YML, encoding="utf-8")
+    monkeypatch.setattr(fixtures, "execute_question", fake_execute)
+    recs, errors, _empty, changed = fixtures.build_records(
+        object(), yml, only=None, regenerate_all=False, now=datetime.now(UTC)
+    )  # type: ignore[arg-type]
+    assert not errors
+    assert changed == ["ambiguous-001"]
+    rec = recs["ambiguous-001"]
+    assert rec.rows == ((1,),)
+    (alt,) = rec.alternatives
+    assert alt.rows == ((2,),)
+    assert alt.sql_sha256 == sql_fingerprint("select 2 as n from marts.fct_orders")
+    # round trip through the file
+    path = fixture_path_for(yml)
+    path.write_text(render_fixture_file({}, recs), encoding="utf-8")
+    assert read_fixture_file(path)[1] == recs
+
+
+def test_changing_an_alternative_makes_the_fixture_stale(monkeypatch, tmp_path) -> None:
+    from evals.dataset import load_yaml_questions
+
+    yml = tmp_path / "ambiguous.yml"
+    yml.write_text(ALT_YML, encoding="utf-8")
+    monkeypatch.setattr(fixtures, "execute_question", fake_execute)
+    recs, *_ = fixtures.build_records(
+        object(), yml, only=None, regenerate_all=False, now=datetime.now(UTC)
+    )  # type: ignore[arg-type]
+    (q,) = load_yaml_questions(yml)
+    assert recs["ambiguous-001"].is_fresh_for(q)
+    yml.write_text(ALT_YML.replace("select 2 as n", "select 3 as n"), encoding="utf-8")
+    (q2,) = load_yaml_questions(yml)
+    assert not recs["ambiguous-001"].is_fresh_for(q2)
+    yml.write_text(ALT_YML.split("  alternatives:")[0], encoding="utf-8")
+    (q3,) = load_yaml_questions(yml)
+    assert not recs["ambiguous-001"].is_fresh_for(q3)  # alternative removed: regenerate
+    again, _e, _m, changed = fixtures.build_records(
+        object(), yml, only=None, regenerate_all=False, now=datetime.now(UTC)
+    )  # type: ignore[arg-type]
+    assert changed == ["ambiguous-001"]
+    assert again["ambiguous-001"].alternatives == ()
+
+
+def test_committed_alternatives_have_ready_results() -> None:
+    from evals.dataset import load_golden
+
+    with_alts = [q for q in load_golden("all").questions if q.alternatives]
+    assert {q.id for q in with_alts} >= {"ambiguous-004", "ambiguous-010", "ambiguous-015"}
+    for q in with_alts:
+        for alt in q.alternatives:
+            assert alt.expected_result is not None
+            assert alt.expected_result.status == "ready"
+            assert alt.expected_result.rows
+
+
+def test_verify_reports_drift_and_clean_runs(monkeypatch) -> None:
+    from evals.dataset import load_golden
+
+    by_id = load_golden("all").by_id()
+    served = {sql_fingerprint(q.expected_sql or ""): q for q in by_id.values() if q.expected_sql}
+    for q in by_id.values():
+        for a in q.alternatives:
+            served[sql_fingerprint(a.sql)] = q  # alternatives are served from the same fixtures
+    results: dict[str, tuple[tuple[str, ...], tuple[tuple[Any, ...], ...]]] = {}
+    for q in by_id.values():
+        if q.expected_sql and q.expected_result:
+            results[sql_fingerprint(q.expected_sql)] = (
+                q.expected_result.columns,
+                q.expected_result.rows,
+            )
+        for a in q.alternatives:
+            assert a.expected_result
+            results[sql_fingerprint(a.sql)] = (a.expected_result.columns, a.expected_result.rows)
+    monkeypatch.setattr(
+        fixtures, "execute_question", lambda conn, sql: results[sql_fingerprint(sql)]
+    )
+    assert fixtures.verify_fixtures(object()) == []  # type: ignore[arg-type]
+    drifted = dict(results)
+    key = sql_fingerprint(by_id["aggregation-001"].expected_sql or "")
+    drifted[key] = (("order_count",), ((1,),))
+    alt_key = sql_fingerprint(by_id["ambiguous-004"].alternatives[0].sql)
+    drifted[alt_key] = (("seller_id", "gmv"), (("x", 1.0),))
+    monkeypatch.setattr(
+        fixtures, "execute_question", lambda conn, sql: drifted[sql_fingerprint(sql)]
+    )
+    problems = fixtures.verify_fixtures(object())  # type: ignore[arg-type]
+    assert any(p.startswith("aggregation-001 [primary]: drift") for p in problems)
+    assert any(p.startswith("ambiguous-004 [alternative-1]: drift") for p in problems)
+
+
+def test_verify_main_exits_nonzero_on_drift_and_on_a_changed_warehouse(monkeypatch) -> None:
+    stored = fixtures_meta_fingerprint()
+    monkeypatch.setattr(fixtures, "verify_fixtures", lambda ro: [])
+    assert fixtures._verify_main(object(), stored) == 0  # type: ignore[arg-type]
+    assert fixtures._verify_main(object(), dict(stored, orders_count=1)) == 1  # type: ignore[arg-type]
+    monkeypatch.setattr(fixtures, "verify_fixtures", lambda ro: ["a-001: drift"])
+    assert fixtures._verify_main(object(), stored) == 1  # type: ignore[arg-type]
+
+
+def fixtures_meta_fingerprint() -> dict[str, Any]:
+    meta, _ = read_fixture_file(GOLDEN_DIR / "aggregation.fixtures.json")
+    return dict(meta["fingerprint"])
+
+
+def test_every_fixture_file_carries_the_same_warehouse_fingerprint() -> None:
+    from evals.dataset import yaml_files
+
+    prints = set()
+    for path in yaml_files("all"):
+        fx = fixture_path_for(path)
+        if fx.exists():
+            meta, _ = read_fixture_file(fx)
+            assert meta["fingerprint"], fx
+            prints.add(str(sorted(meta["fingerprint"].items())))
+    assert len(prints) == 1
+
+
+def test_fingerprint_diff_and_fixed_keys() -> None:
+    from evals.db import FINGERPRINT_SQL, fingerprint_diff
+
+    stored = fixtures_meta_fingerprint()
+    assert set(stored) == {"orders_count", "gmv_valid", "min_order_date", "max_order_date"}
+    assert fingerprint_diff(stored, dict(stored)) == []
+    (line,) = fingerprint_diff(stored, dict(stored, gmv_valid=1.0))
+    assert "gmv_valid" in line
+    assert "fct_orders" in FINGERPRINT_SQL
+    assert "is_valid_order" in FINGERPRINT_SQL
