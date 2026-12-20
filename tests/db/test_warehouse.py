@@ -233,3 +233,17 @@ def test_role_script_refuses_empty_password_and_leaks_nothing(admin: Conn) -> No
     with pytest.raises(RoleSetupError, match="must be set") as excinfo:
         apply_analyst_ro_script(admin, cfg)
     assert base.analyst_ro_password.get_secret_value() not in str(excinfo.value)
+
+
+@pytest.mark.usefixtures("marts_built")
+def test_contract_marts_match_warehouse_columns(admin: Conn) -> None:
+    """contracts.MARTS must list exactly the warehouse's mart columns, in order."""
+    from trusted_analyst.contracts import MARTS
+
+    rows = admin.execute(
+        "select table_name, array_agg(column_name::text order by ordinal_position) "
+        "from information_schema.columns where table_schema = 'marts' group by 1"
+    ).fetchall()
+    actual = {name: tuple(cols) for name, cols in rows}
+    expected = {name: table.columns for name, table in MARTS.items()}
+    assert actual == expected

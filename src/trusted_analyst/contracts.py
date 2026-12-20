@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
 
-CONTRACTS_VERSION = "0.3.0"
+CONTRACTS_VERSION = "0.3.1"
 
 
 class _Model(BaseModel):
@@ -181,6 +181,8 @@ MARTS: Mapping[str, MartTable] = {
                 "is_delivered",
                 "is_delivered_on_time",
                 "delivery_days",
+                "is_valid_order",
+                "primary_payment_type",
             ),
         ),
         MartTable(
@@ -197,6 +199,9 @@ MARTS: Mapping[str, MartTable] = {
                 "shipping_limit_at",
                 "price",
                 "freight_value",
+                "is_valid_order",
+                "is_delivered",
+                "is_delivered_on_time",
             ),
         ),
         MartTable(
@@ -226,6 +231,7 @@ MARTS: Mapping[str, MartTable] = {
                 "review_comment_message",  # free text: untrusted, possible injection vector
                 "review_created_at",
                 "review_answered_at",
+                "order_date",
             ),
         ),
         MartTable(
@@ -239,6 +245,7 @@ MARTS: Mapping[str, MartTable] = {
                 "first_order_date",
                 "last_order_date",
                 "order_count",
+                "valid_order_count",
                 "is_repeat_customer",
             ),
         ),
