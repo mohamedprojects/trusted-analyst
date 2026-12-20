@@ -1,6 +1,14 @@
 """FastAPI app: `POST /ask`, `GET /health`, `GET /metrics`.
 
 Run: `uvicorn trusted_analyst.api.main:app`. The agent comes from `api/deps.py::get_agent`.
+
+Policy notes
+* Run-config overrides: unless `API_ALLOW_RUN_CONFIG_OVERRIDES=true`, the client-supplied
+  `AgentRunConfig` is discarded and rebuilt server-side (provider/model/prompt_version unset,
+  guardrails, semantic layer and retries forced on). The request still succeeds with HTTP 200 and
+  the response carries `X-Config-Overrides: ignored` when something was dropped.
+* Single worker: rate limiter and metrics are per process (see `ratelimit.py`).
+* Tracing: the agent owns its trace; the API passes `answer.trace_id` through untouched.
 """
 
 from __future__ import annotations
@@ -12,25 +20,25 @@ import uuid
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Annotated, Any
 
+import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
 from trusted_analyst.api.deps import get_agent
+from trusted_analyst.api.limits import BodySizeLimitMiddleware
 from trusted_analyst.api.logging import configure_logging, log_event
 from trusted_analyst.api.metrics import CONTENT_TYPE, ApiMetrics
-from trusted_analyst.api.ratelimit import RateLimiter
-from trusted_analyst.api.settings import ApiSettings
-from trusted_analyst.config import get_settings
+from trusted_analyst.api.ratelimit import RateLimiter, client_key
+from trusted_analyst.config import Settings, get_settings
 from trusted_analyst.contracts import (
     CONTRACTS_VERSION,
     Agent,
     AgentAnswer,
+    AgentRunConfig,
     AskRequest,
-    SpanKind,
 )
-from trusted_analyst.observability import get_tracer
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -41,7 +49,9 @@ except PackageNotFoundError:  # pragma: no cover - running from a bare checkout
     _pkg_version = "0.0.0"
 
 REQUEST_ID_HEADER = "X-Request-ID"
+MAX_CONCURRENT_ASKS = 8
 _VALID_REQUEST_ID = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
+_KNOWN_METHODS = {"GET", "POST", "HEAD", "OPTIONS"}
 
 
 def _clean_validation_errors(exc: RequestValidationError) -> list[dict[str, Any]]:
@@ -52,11 +62,22 @@ def _clean_validation_errors(exc: RequestValidationError) -> list[dict[str, Any]
     ]
 
 
-def create_app(api_settings: ApiSettings | None = None) -> FastAPI:
-    cfg = api_settings or ApiSettings.from_env()
+def enforce_run_config(
+    config: AgentRunConfig, *, allow_overrides: bool
+) -> tuple[AgentRunConfig, bool]:
+    """Return (config to use, whether client-supplied values were discarded)."""
+    if allow_overrides:
+        return config, False
+    safe = AgentRunConfig()  # all defaults: Settings values, guardrails/semantic layer/retries on
+    return safe, config != safe
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    cfg = settings or get_settings()
     configure_logging()
     metrics = ApiMetrics()
-    limiter = RateLimiter(cfg.rate_limit_requests, cfg.rate_limit_window_s)
+    limiter = RateLimiter(cfg.api_rate_limit_requests, cfg.api_rate_limit_window_s)
+    slots = anyio.Semaphore(MAX_CONCURRENT_ASKS)
 
     app = FastAPI(
         title="TrustedAnalyst API",
@@ -66,13 +87,15 @@ def create_app(api_settings: ApiSettings | None = None) -> FastAPI:
     app.state.metrics = metrics
     app.state.limiter = limiter
 
-    if cfg.cors_origins:
+    origins = [o.strip() for o in cfg.api_cors_origins.split(",") if o.strip()]
+    if origins:  # CORS is off unless origins are configured
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=list(cfg.cors_origins),
+            allow_origins=origins,
             allow_methods=["GET", "POST"],
             allow_headers=["*"],
         )
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=cfg.api_max_body_bytes)
 
     @app.middleware("http")
     async def request_context(
@@ -88,6 +111,7 @@ def create_app(api_settings: ApiSettings | None = None) -> FastAPI:
             log_event(
                 "unhandled_error",
                 logging.ERROR,
+                exc_info=exc,
                 request_id=request_id,
                 error_type=type(exc).__name__,
             )
@@ -98,25 +122,25 @@ def create_app(api_settings: ApiSettings | None = None) -> FastAPI:
         elapsed = time.perf_counter() - started
         route = request.scope.get("route")
         path = getattr(route, "path", "unmatched")
+        method = request.method if request.method in _KNOWN_METHODS else "other"
         status = response.status_code
-        metrics.requests.labels(request.method, path, str(status)).inc()
+        metrics.requests.labels(method, path, str(status)).inc()
         metrics.latency.labels(path).observe(elapsed)
         if status >= 400:
-            kind = {422: "validation", 429: "rate_limited"}.get(
+            kind = {422: "validation", 429: "rate_limited", 413: "too_large", 504: "timeout"}.get(
                 status, "server" if status >= 500 else "client"
             )
             metrics.errors.labels(path, kind).inc()
         response.headers[REQUEST_ID_HEADER] = request_id
-        client = request.client.host if request.client else "unknown"
         log_event(
             "request",
             logging.ERROR if status >= 500 else logging.INFO,
             request_id=request_id,
-            method=request.method,
+            method=method,
             path=request.url.path,
             status=status,
             duration_ms=round(elapsed * 1000, 1),
-            client=client,
+            client=client_key(request.client.host if request.client else None),
         )
         return response
 
@@ -131,9 +155,10 @@ def create_app(api_settings: ApiSettings | None = None) -> FastAPI:
             },
         )
 
-    def rate_limit(request: Request) -> None:
-        client = request.client.host if request.client else "unknown"
-        allowed, retry_after = limiter.check(client)
+    async def rate_limit(request: Request) -> None:
+        allowed, retry_after = limiter.check(
+            client_key(request.client.host if request.client else None)
+        )
         if not allowed:
             raise HTTPException(
                 status_code=429,
@@ -142,43 +167,44 @@ def create_app(api_settings: ApiSettings | None = None) -> FastAPI:
             )
 
     @app.get("/health")
-    def health() -> dict[str, str]:
-        settings = get_settings()
+    async def health() -> dict[str, Any]:
         return {
             "status": "ok",
             "version": _pkg_version,
             "contracts_version": CONTRACTS_VERSION,
-            "provider": settings.llm_provider.value,
+            "provider": cfg.llm_provider.value,
+            "config_overrides_allowed": cfg.api_allow_run_config_overrides,
         }
 
     @app.get("/metrics")
-    def prometheus_metrics() -> Response:
+    async def prometheus_metrics() -> Response:
         return Response(content=metrics.render(), media_type=CONTENT_TYPE)
 
     @app.post("/ask", response_model=AgentAnswer, dependencies=[Depends(rate_limit)])
-    def ask(
+    async def ask(
         body: AskRequest,
         request: Request,
+        response: Response,
         agent: Annotated[Agent, Depends(get_agent)],
     ) -> AgentAnswer:
-        settings = get_settings()
         request_id: str = request.state.request_id
-        tracer = get_tracer(settings)
+        run_config, dropped = enforce_run_config(
+            body.config, allow_overrides=cfg.api_allow_run_config_overrides
+        )
+        if dropped:
+            response.headers["X-Config-Overrides"] = "ignored"
+        body = body.model_copy(update={"config": run_config})
+
+        if slots.value == 0:
+            raise HTTPException(status_code=503, detail="Server is busy. Try again shortly.")
         started = time.perf_counter()
-        with tracer.span(
-            "api.ask",
-            kind=SpanKind.AGENT,
-            input={"question_chars": len(body.question)},
-            metadata={"request_id": request_id},
-        ) as span:
-            answer = agent.ask(body)
-            update: dict[str, Any] = {"request_id": request_id}
-            # Only link traces that really exist: the no-op tracer's ids lead nowhere.
-            if answer.trace_id is None and settings.tracing_enabled:
-                update["trace_id"] = span.trace_id
-            answer = answer.model_copy(update=update)
-            span.update(output={"status": answer.status.value, "cost_usd": answer.cost_usd})
-        tracer.flush()
+        async with slots:
+            try:
+                with anyio.fail_after(cfg.api_request_timeout_s):
+                    answer = await anyio.to_thread.run_sync(agent.ask, body, abandon_on_cancel=True)
+            except TimeoutError:
+                raise HTTPException(status_code=504, detail="The agent took too long.") from None
+        answer = answer.model_copy(update={"request_id": request_id})
 
         metrics.answers.labels(answer.status.value).inc()
         metrics.cost.inc(max(answer.cost_usd, 0.0))
@@ -193,7 +219,7 @@ def create_app(api_settings: ApiSettings | None = None) -> FastAPI:
             "total_ms": round((time.perf_counter() - started) * 1000, 1),
             "trace_id": answer.trace_id,
         }
-        if cfg.log_question_text:
+        if cfg.api_log_questions:
             fields["question"] = body.question
         log_event("ask", **fields)
         return answer

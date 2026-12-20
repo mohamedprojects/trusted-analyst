@@ -21,6 +21,20 @@ def api_url() -> str:
     return os.environ.get("API_URL", DEFAULT_API_URL).rstrip("/")
 
 
+def fetch_health(
+    *, base_url: str | None = None, client: httpx.Client | None = None
+) -> dict[str, Any] | None:
+    """`GET /health` as a dict, or None when the API is unreachable."""
+    base = (base_url or api_url()).rstrip("/")
+    try:
+        resp = client.get(f"{base}/health") if client else httpx.get(f"{base}/health", timeout=5.0)
+        resp.raise_for_status()
+        data = resp.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def ask(
     question: str,
     config: dict[str, Any] | None = None,

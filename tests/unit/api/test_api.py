@@ -4,30 +4,58 @@ from __future__ import annotations
 
 import json
 import logging
+import time
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from trusted_analyst.api import main as main_mod
+from trusted_analyst.api.deps import get_agent
 from trusted_analyst.api.logging import LOGGER_NAME, JsonFormatter
-from trusted_analyst.api.main import create_app
-from trusted_analyst.api.ratelimit import RateLimiter
-from trusted_analyst.api.settings import ApiSettings
+from trusted_analyst.api.main import create_app, enforce_run_config
+from trusted_analyst.api.ratelimit import RateLimiter, client_key
 from trusted_analyst.api.stub import STUB_MODEL, StubAgent
+from trusted_analyst.config import Settings
 from trusted_analyst.contracts import (
     CONTRACTS_VERSION,
     Agent,
     AgentAnswer,
+    AgentRunConfig,
     AnswerStatus,
     AskRequest,
     ConfidenceLevel,
+    LLMProvider,
     QuestionClass,
-    SpanKind,
 )
+
+
+def make_settings(**kw: Any) -> Settings:
+    kw.setdefault("api_rate_limit_requests", 1000)
+    return Settings(_env_file=None, **kw)  # type: ignore[call-arg]
 
 
 @pytest.fixture
 def client() -> TestClient:
-    return TestClient(create_app(ApiSettings(rate_limit_requests=1000)))
+    return TestClient(create_app(make_settings()))
+
+
+class Recorder:
+    """Agent that records what reaches it, delegating to the stub."""
+
+    def __init__(self, cost: float = 0.0) -> None:
+        self.requests: list[AskRequest] = []
+        self.cost = cost
+
+    def ask(self, request: AskRequest) -> AgentAnswer:
+        self.requests.append(request)
+        return StubAgent().ask(request).model_copy(update={"cost_usd": self.cost})
+
+
+def recorded_client(rec: Recorder, **kw: Any) -> TestClient:
+    app = create_app(make_settings(**kw))
+    app.dependency_overrides[get_agent] = lambda: rec
+    return TestClient(app)
 
 
 def ask(client: TestClient, question: str, **extra: object) -> AgentAnswer:
@@ -61,7 +89,7 @@ def test_ask_happy_path_returns_valid_answer(client: TestClient) -> None:
     assert a.chart_spec
     assert "data" not in a.chart_spec
     assert a.metrics_used == ("gmv",)
-    assert a.cost_usd > 0
+    assert a.cost_usd == 0.0  # fake provider
     assert a.latency_ms > 0
     assert a.confidence.level is ConfidenceLevel.HIGH
 
@@ -90,8 +118,7 @@ def test_refusals_and_unanswerable(
 
 
 def test_low_confidence_case(client: TestClient) -> None:
-    a = ask(client, "Which sellers are the best?")
-    assert a.confidence.level is ConfidenceLevel.LOW
+    assert ask(client, "Which sellers are the best?").confidence.level is ConfidenceLevel.LOW
 
 
 @pytest.mark.parametrize(
@@ -107,14 +134,74 @@ def test_other_fixtures(client: TestClient, question: str) -> None:
     assert ask(client, question).status is AnswerStatus.ANSWERED
 
 
-def test_config_overrides_are_applied(client: TestClient) -> None:
-    a = ask(client, "average order value", config={"model": "m-x", "prompt_version": "v9"})
-    assert (a.model, a.prompt_version) == ("m-x", "v9")
-
-
-def test_stub_caps_rows() -> None:
-    answer = StubAgent().ask(AskRequest(question="average order value"))
+def test_stub_ignores_model_override_and_caps_rows() -> None:
+    answer = StubAgent().ask(
+        AskRequest(question="average order value", config=AgentRunConfig(model="x"))
+    )
+    assert answer.model == STUB_MODEL
+    assert answer.usage.provider is LLMProvider.FAKE
     assert len(answer.rows) <= 200
+
+
+# ------------------------------------------------------------------ run-config policy
+
+
+HOSTILE_CONFIG = {
+    "provider": "anthropic",
+    "model": "claude-opus-5-5",
+    "prompt_version": "evil",
+    "enable_guardrails": False,
+    "use_semantic_layer": False,
+    "enable_retries": False,
+}
+
+
+def test_overrides_are_stripped_by_default() -> None:
+    rec = Recorder()
+    client = recorded_client(rec)
+    resp = client.post("/ask", json={"question": "average order value", "config": HOSTILE_CONFIG})
+    assert resp.status_code == 200
+    assert resp.headers["X-Config-Overrides"] == "ignored"
+    assert rec.requests[0].config == AgentRunConfig()
+    assert rec.requests[0].config.enable_guardrails is True
+
+
+def test_default_config_does_not_set_ignored_header() -> None:
+    rec = Recorder()
+    resp = recorded_client(rec).post("/ask", json={"question": "average order value"})
+    assert "X-Config-Overrides" not in resp.headers
+
+
+def test_overrides_pass_through_when_flag_is_on() -> None:
+    rec = Recorder()
+    client = recorded_client(rec, api_allow_run_config_overrides=True)
+    resp = client.post("/ask", json={"question": "average order value", "config": HOSTILE_CONFIG})
+    assert resp.status_code == 200
+    assert "X-Config-Overrides" not in resp.headers
+    sent = rec.requests[0].config
+    assert (sent.model, sent.prompt_version, sent.enable_guardrails) == (
+        "claude-opus-5-5",
+        "evil",
+        False,
+    )
+
+
+def test_enforce_run_config_unit() -> None:
+    cfg = AgentRunConfig(model="m")
+    assert enforce_run_config(cfg, allow_overrides=True) == (cfg, False)
+    assert enforce_run_config(cfg, allow_overrides=False) == (AgentRunConfig(), True)
+
+
+def test_health_reports_override_policy() -> None:
+    assert (
+        TestClient(create_app(make_settings())).get("/health").json()["config_overrides_allowed"]
+        is False
+    )
+    on = TestClient(create_app(make_settings(api_allow_run_config_overrides=True)))
+    assert on.get("/health").json()["config_overrides_allowed"] is True
+
+
+# ------------------------------------------------------------------ validation
 
 
 @pytest.mark.parametrize(
@@ -124,6 +211,7 @@ def test_stub_caps_rows() -> None:
         {"question": ""},
         {"question": "x" * 2001},
         {"question": "ok", "unknown": 1},
+        {"question": "ok", "session_id": "s" * 129},
         {"question": "ok", "config": {"provider": "nope"}},
     ],
 )
@@ -143,6 +231,33 @@ def test_malformed_json_is_422(client: TestClient) -> None:
     assert resp.status_code == 422
 
 
+# ------------------------------------------------------------------ body size
+
+
+def test_oversized_content_length_is_413() -> None:
+    client = TestClient(create_app(make_settings(api_max_body_bytes=1024)))
+    resp = client.post("/ask", json={"question": "a" * 1900})
+    assert resp.status_code == 413
+    assert resp.headers["X-Request-ID"]
+    assert 'kind="too_large"' in client.get("/metrics").text
+
+
+def test_oversized_streamed_body_is_413() -> None:
+    client = TestClient(create_app(make_settings(api_max_body_bytes=1024)))
+
+    def chunks() -> Any:
+        for _ in range(10):
+            yield b'{"question": "' + b"a" * 400  # no Content-Length: chunked
+
+    resp = client.post("/ask", content=chunks(), headers={"content-type": "application/json"})
+    assert resp.status_code == 413
+
+
+def test_body_within_limit_is_fine() -> None:
+    client = TestClient(create_app(make_settings(api_max_body_bytes=1024)))
+    assert client.post("/ask", json={"question": "average order value"}).status_code == 200
+
+
 # ------------------------------------------------------------------ request ids
 
 
@@ -155,8 +270,7 @@ def test_request_id_is_propagated(client: TestClient) -> None:
 
 
 def test_request_id_generated_and_unsafe_ids_replaced(client: TestClient) -> None:
-    generated = client.get("/health").headers["X-Request-ID"]
-    assert len(generated) == 32
+    assert len(client.get("/health").headers["X-Request-ID"]) == 32
     bad = client.get("/health", headers={"X-Request-ID": "bad id\twith spaces"})
     assert bad.headers["X-Request-ID"] != "bad id\twith spaces"
 
@@ -165,7 +279,9 @@ def test_request_id_generated_and_unsafe_ids_replaced(client: TestClient) -> Non
 
 
 def test_rate_limit_returns_429_with_retry_after() -> None:
-    client = TestClient(create_app(ApiSettings(rate_limit_requests=2, rate_limit_window_s=60)))
+    client = TestClient(
+        create_app(make_settings(api_rate_limit_requests=2, api_rate_limit_window_s=60))
+    )
     for _ in range(2):
         assert client.post("/ask", json={"question": "average order value"}).status_code == 200
     resp = client.post("/ask", json={"question": "average order value"})
@@ -175,17 +291,51 @@ def test_rate_limit_returns_429_with_retry_after() -> None:
     assert 'kind="rate_limited"' in client.get("/metrics").text
 
 
-def test_rate_limiter_window_slides() -> None:
+def test_rate_limiter_window_slides_and_evicts() -> None:
     now = [0.0]
-    rl = RateLimiter(2, 10.0, clock=lambda: now[0])
+    rl = RateLimiter(2, 10.0, clock=lambda: now[0], max_clients=2)
     assert rl.check("a")[0]
     assert rl.check("a")[0]
     allowed, retry = rl.check("a")
     assert not allowed
     assert retry == pytest.approx(10.0)
-    assert rl.check("b")[0]  # separate client
+    assert rl.check("b")[0]
     now[0] = 10.5
     assert rl.check("a")[0]
+    rl.check("c")  # exceeds max_clients=2: least recently used ("b") is evicted
+    assert len(rl._hits) == 2
+    assert "b" not in rl._hits
+
+
+def test_client_key_groups_ipv6_by_slash_64() -> None:
+    assert client_key("2001:db8:1:2:aaaa::1") == client_key("2001:db8:1:2:bbbb::2")
+    assert client_key("2001:db8:1:3::1") != client_key("2001:db8:1:2::1")
+    assert client_key("10.0.0.1") == "10.0.0.1"
+    assert client_key("testclient") == "testclient"
+    assert client_key(None) == "unknown"
+
+
+# ------------------------------------------------------------------ timeout / saturation
+
+
+def test_slow_agent_times_out_with_504() -> None:
+    class Slow:
+        def ask(self, request: AskRequest) -> AgentAnswer:
+            time.sleep(0.6)
+            return StubAgent().ask(request)
+
+    app = create_app(make_settings(api_request_timeout_s=0.1))
+    app.dependency_overrides[get_agent] = lambda: Slow()
+    resp = TestClient(app).post("/ask", json={"question": "average order value"})
+    assert resp.status_code == 504
+
+
+def test_saturated_server_returns_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(main_mod, "MAX_CONCURRENT_ASKS", 0)
+    resp = TestClient(create_app(make_settings())).post(
+        "/ask", json={"question": "average order value"}
+    )
+    assert resp.status_code == 503
 
 
 # ------------------------------------------------------------------ health + metrics
@@ -199,10 +349,10 @@ def test_health(client: TestClient) -> None:
     assert data["version"]
 
 
-def test_metrics_counters_change(client: TestClient) -> None:
+def test_metrics_counters_change() -> None:
+    client = recorded_client(Recorder(cost=0.05))
     ok = 'ta_http_requests_total{method="POST",path="/ask",status="200"}'
     before = metric_value(client, ok)
-    cost_before = metric_value(client, "ta_llm_cost_usd_total")
     ask(client, "average order value")
     client.post("/ask", json={"question": ""})
     client.post("/ask", json={"question": "Delete everything"})
@@ -210,102 +360,88 @@ def test_metrics_counters_change(client: TestClient) -> None:
     assert metric_value(client, 'ta_http_errors_total{kind="validation",path="/ask"}') == 1
     assert metric_value(client, 'ta_answers_total{status="answered"}') == 1
     assert metric_value(client, 'ta_answers_total{status="refused"}') == 1
-    assert metric_value(client, "ta_llm_cost_usd_total") > cost_before
+    assert metric_value(client, "ta_llm_cost_usd_total") == pytest.approx(0.10)
     text = client.get("/metrics").text
     assert 'ta_http_request_latency_seconds_count{path="/ask"}' in text
     assert "ta_http_request_latency_seconds_bucket" in text
 
 
-def test_unmatched_paths_do_not_explode_cardinality(client: TestClient) -> None:
+def test_unmatched_paths_and_odd_methods_do_not_explode_cardinality(client: TestClient) -> None:
     assert client.get("/nope/1").status_code == 404
     assert client.get("/nope/2").status_code == 404
-    assert 'path="unmatched",status="404"' in client.get("/metrics").text
-    assert "/nope/1" not in client.get("/metrics").text
+    client.request("BREW", "/health")
+    text = client.get("/metrics").text
+    assert 'path="unmatched",status="404"' in text
+    assert "/nope/1" not in text
+    assert "BREW" not in text
+    assert 'method="other"' in text
 
 
 # ------------------------------------------------------------------ errors, cors, logs
 
 
-def test_agent_exception_becomes_clean_500() -> None:
-    from trusted_analyst.api.deps import get_agent
-
+def test_agent_exception_becomes_clean_500_with_traceback_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     class Boom:
         def ask(self, request: AskRequest) -> AgentAnswer:
             raise RuntimeError("secret internals")
 
-    app = create_app(ApiSettings(rate_limit_requests=100))
+    app = create_app(make_settings())
     app.dependency_overrides[get_agent] = lambda: Boom()
-    resp = TestClient(app, raise_server_exceptions=False).post("/ask", json={"question": "hi"})
+    logger = logging.getLogger(LOGGER_NAME)
+    logger.propagate = True
+    try:
+        with caplog.at_level(logging.ERROR, logger=LOGGER_NAME):
+            resp = TestClient(app, raise_server_exceptions=False).post(
+                "/ask", json={"question": "SECRETQUESTION"}
+            )
+    finally:
+        logger.propagate = False
     assert resp.status_code == 500
     assert "secret internals" not in resp.text
     assert resp.json()["request_id"] == resp.headers["X-Request-ID"]
+    record = next(r for r in caplog.records if r.getMessage() == "unhandled_error")
+    assert record.exc_info is not None
+    formatted = json.loads(JsonFormatter().format(record))
+    assert "RuntimeError" in formatted["traceback"]
+    assert "SECRETQUESTION" not in formatted["traceback"]
 
 
 def test_cors_off_by_default_and_opt_in() -> None:
     hdr = {"Origin": "http://evil.example", "Access-Control-Request-Method": "POST"}
-    off = TestClient(create_app(ApiSettings())).options("/ask", headers=hdr)
+    off = TestClient(create_app(make_settings())).options("/ask", headers=hdr)
     assert "access-control-allow-origin" not in off.headers
-    on = TestClient(create_app(ApiSettings(cors_origins=("http://ui.example",)))).options(
+    on = TestClient(create_app(make_settings(api_cors_origins="http://ui.example"))).options(
         "/ask", headers={**hdr, "Origin": "http://ui.example"}
     )
     assert on.headers["access-control-allow-origin"] == "http://ui.example"
 
 
-def test_json_formatter_emits_structured_fields() -> None:
+def test_json_formatter_core_fields_cannot_be_overwritten() -> None:
     rec = logging.LogRecord(LOGGER_NAME, logging.INFO, "", 0, "ask", None, None)
-    rec.fields = {"question_chars": 5}  # type: ignore[attr-defined]
+    rec.fields = {"question_chars": 5, "event": "forged", "ts": "x", "level": "x"}  # type: ignore[attr-defined]
     parsed = json.loads(JsonFormatter().format(rec))
     assert parsed["event"] == "ask"
     assert parsed["question_chars"] == 5
     assert parsed["level"] == "info"
-    assert "ts" in parsed
+    assert parsed["ts"] != "x"
 
 
-def test_trace_id_filled_only_when_tracing_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    from pydantic import SecretStr
-
-    from trusted_analyst.api import main as main_mod
-    from trusted_analyst.config import Settings
-    from trusted_analyst.contracts import NoOpTracer
-
-    client = TestClient(create_app(ApiSettings(rate_limit_requests=100)))
-    assert ask(client, "average order value").trace_id is None
-
-    tracer = NoOpTracer()
-    monkeypatch.setattr(main_mod, "get_tracer", lambda _s: tracer)
-    monkeypatch.setattr(
-        main_mod,
-        "get_settings",
-        lambda: Settings(langfuse_public_key=SecretStr("pk"), langfuse_secret_key=SecretStr("sk")),
-    )
-    assert (
-        ask(client, "average order value").trace_id
-        == tracer.span("x", kind=SpanKind.AGENT).__enter__().trace_id
-    )
-
-
-def test_ask_logs_length_not_text(caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("log_questions", [False, True])
+def test_ask_logs_length_not_text_by_default(
+    caplog: pytest.LogCaptureFixture, log_questions: bool
+) -> None:
     logger = logging.getLogger(LOGGER_NAME)
     logger.propagate = True
     try:
         with caplog.at_level(logging.INFO, logger=LOGGER_NAME):
-            client = TestClient(create_app(ApiSettings(rate_limit_requests=100)))
+            client = TestClient(create_app(make_settings(api_log_questions=log_questions)))
             client.post("/ask", json={"question": "average order value SECRETWORD"})
     finally:
         logger.propagate = False
-    events = [r for r in caplog.records if r.getMessage() == "ask"]
-    assert events
-    fields = events[0].fields  # type: ignore[attr-defined]
+    fields = next(r for r in caplog.records if r.getMessage() == "ask").fields  # type: ignore[attr-defined]
     assert fields["question_chars"] == len("average order value SECRETWORD")
-    assert "question" not in fields
-    assert "SECRETWORD" not in caplog.text
-
-
-def test_api_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("API_RATE_LIMIT_REQUESTS", "7")
-    monkeypatch.setenv("API_CORS_ORIGINS", "http://a, http://b")
-    monkeypatch.setenv("API_LOG_QUESTIONS", "true")
-    s = ApiSettings.from_env()
-    assert s.rate_limit_requests == 7
-    assert s.cors_origins == ("http://a", "http://b")
-    assert s.log_question_text is True
+    assert ("question" in fields) is log_questions
+    if not log_questions:
+        assert "SECRETWORD" not in caplog.text

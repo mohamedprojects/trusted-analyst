@@ -151,11 +151,9 @@ class StubAgent:
     ) -> AgentAnswer:
         rows = rows or []
         cfg = request.config
-        provider = cfg.provider or LLMProvider.FAKE
-        # Illustrative Sonnet-class pricing: $3 / $15 per million tokens.
-        cost = round(input_tokens * 3e-6 + output_tokens * 15e-6, 6) if rows or sql else 0.0012
+        cost = 0.0  # the stub is the fake provider: nothing was spent
         usage = LLMUsage(
-            provider=provider,
+            provider=LLMProvider.FAKE,
             model=STUB_MODEL,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
@@ -179,7 +177,7 @@ class StubAgent:
             assumptions=(*assumptions, STUB_NOTE),
             tool_calls=tool_calls,
             trace_id=None,
-            model=cfg.model or STUB_MODEL,
+            model=STUB_MODEL,
             prompt_version=cfg.prompt_version or self._prompt_version,
             usage=usage,
             cost_usd=cost,

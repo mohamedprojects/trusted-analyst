@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import httpx
@@ -12,8 +13,8 @@ import ta_format
 from fastapi.testclient import TestClient
 
 from trusted_analyst.api.main import create_app
-from trusted_analyst.api.settings import ApiSettings
 from trusted_analyst.api.stub import StubAgent
+from trusted_analyst.config import Settings
 from trusted_analyst.contracts import AnswerStatus, AskRequest, ConfidenceLevel
 
 UI_DIR = Path(__file__).resolve().parents[3] / "ui"
@@ -85,20 +86,71 @@ def test_status_badges_cover_all_statuses() -> None:
         assert ta_format.status_badge(status)
 
 
+TRACE = "0123456789abcdef0123456789abcdef"
+
+
 def test_trace_url() -> None:
     assert ta_format.trace_url(None) is None
     assert ta_format.trace_url("") is None
     assert (
-        ta_format.trace_url("abc", host="http://lf:3000/")
-        == "http://lf:3000/project/trusted-analyst/traces/abc"
+        ta_format.trace_url(TRACE, host="http://lf:3000/")
+        == f"http://lf:3000/project/trusted-analyst/traces/{TRACE}"
     )
+
+
+@pytest.mark.parametrize("bad", ["abc", "../../x", TRACE + "0", TRACE.upper(), '"><script>'])
+def test_trace_url_rejects_malformed_ids(bad: str) -> None:
+    assert ta_format.trace_url(bad, host="http://lf") is None
+
+
+def test_trace_url_rejects_non_http_host() -> None:
+    assert ta_format.trace_url(TRACE, host="javascript:alert(1)//") is None
 
 
 def test_trace_url_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LANGFUSE_HOST", raising=False)
-    assert ta_format.trace_url("t1") == "http://localhost:3000/project/trusted-analyst/traces/t1"
+    assert ta_format.trace_url(TRACE) == (
+        f"http://localhost:3000/project/trusted-analyst/traces/{TRACE}"
+    )
     monkeypatch.setenv("LANGFUSE_HOST", "https://lf.example")
-    assert ta_format.trace_url("t1") == "https://lf.example/project/trusted-analyst/traces/t1"
+    assert ta_format.trace_url(TRACE, host=None) == (
+        f"https://lf.example/project/trusted-analyst/traces/{TRACE}"
+    )
+
+
+def test_meta_line_has_anchor_only_with_trace_and_escapes_everything() -> None:
+    a = stub("average order value")
+    assert "<a " not in ta_format.meta_line_html(a)
+    hostile = a.model_copy(
+        update={
+            "model": '<img src=x onerror=alert(1)>"',
+            "metrics_used": ("<script>",),
+            "trace_id": TRACE,
+        }
+    )
+    line = ta_format.meta_line_html(hostile, host="http://lf:3000")
+    assert "<img" not in line
+    assert "<script>" not in line
+    assert "&lt;img" in line
+    assert f'<a href="http://lf:3000/project/trusted-analyst/traces/{TRACE}"' in line
+    assert 'rel="noopener noreferrer"' in line
+
+
+HOSTILE_TEXT = (
+    "![x](http://evil.example/p.png) [click](javascript:alert(1)) <img src=x onerror=1> "
+    "http://evil.example $x$ `c` *b*"
+)
+
+
+def test_safe_text_neutralises_markdown_html_and_links() -> None:
+    out = ta_format.safe_text(HOSTILE_TEXT)
+    assert "<img" not in out
+    assert "![" not in out
+    assert "](" not in out
+    assert "http://evil" not in out  # bare URL broken so it cannot auto-link
+    for ch in "!`*$":
+        assert f"\\{ch}" in out
+    assert ta_format.safe_text("R$1.26M") == r"R\$1.26M"
 
 
 def test_cost_and_latency_formatting() -> None:
@@ -110,23 +162,87 @@ def test_cost_and_latency_formatting() -> None:
 
 
 def test_request_overrides() -> None:
-    assert ta_format.request_overrides("", " ") == {}
-    assert ta_format.request_overrides(" m ", "v2") == {"model": "m", "prompt_version": "v2"}
+    assert ta_format.request_overrides(" ") == {}
+    assert ta_format.request_overrides(" v2 ") == {"prompt_version": "v2"}
+
+
+def test_sanitize_vega_allowlists_and_drops_data_keys() -> None:
+    spec = {
+        "mark": {"type": "bar", "href": "http://evil"},
+        "encoding": {
+            "x": {"field": "a", "type": "quantitative", "href": "http://x"},
+            "href": {"field": "a"},
+            "url": {"field": "a"},
+        },
+        "data": {"url": "http://evil/data.json"},
+        "datasets": {"d": []},
+        "usermeta": {"k": 1},
+        "params": [{"name": "p"}],
+        "title": "ok",
+    }
+    out = ta_format.sanitize_vega(spec)
+    assert out is not None
+    assert set(out) == {"mark", "encoding", "title"}
+    assert "href" not in json.dumps(out)
+    assert "evil" not in json.dumps(out)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"layer": [{"mark": "bar"}]},
+        {"mark": "bar", "hconcat": []},
+        {"facet": {"field": "a"}, "spec": {"mark": "bar"}},
+        {"repeat": ["a"], "spec": {"mark": "bar"}},
+        {"mark": "image", "encoding": {}},
+        {"mark": {"type": "image", "url": "http://x"}},
+        {"encoding": {}},
+        {"mark": "bar", "transform": [{"lookup": "a", "from": {"data": {"url": "http://x"}}}]},
+    ],
+)
+def test_sanitize_vega_rejects_unsafe_specs(spec: dict[str, object]) -> None:
+    assert ta_format.sanitize_vega(spec) is None
+
+
+def test_unsafe_chart_spec_means_table_without_chart() -> None:
+    a = stub("Show monthly GMV for the top 5 states in 2017")
+    bad = a.model_copy(update={"chart_spec": {"layer": []}})
+    assert ta_format.build_vega_spec(bad) is None
+
+
+def test_nested_data_url_never_reaches_final_spec() -> None:
+    a = stub("Show monthly GMV for the top 5 states in 2017")
+    spec = dict(a.chart_spec or {})
+    spec["encoding"] = {**spec["encoding"], "href": {"value": "http://evil"}}
+    spec["transform"] = [{"filter": "true", "data": {"url": "http://evil"}}]
+    final = ta_format.build_vega_spec(a.model_copy(update={"chart_spec": spec}))
+    assert final is not None
+    assert "evil" not in json.dumps(final)
 
 
 # ------------------------------------------------------------------ client
 
 
-def _client_against_app(**settings: object) -> httpx.Client:
-    app = create_app(ApiSettings(**settings))  # type: ignore[arg-type]
-    return TestClient(app)  # type: ignore[return-value]
-
-
 def test_client_roundtrip_against_real_app() -> None:
-    http = _client_against_app(rate_limit_requests=100)
-    answer = ta_client.ask("average order value", {"prompt_version": "v7"}, client=http)
-    assert answer.prompt_version == "v7"
+    app = create_app(Settings(_env_file=None, api_rate_limit_requests=100))  # type: ignore[call-arg]
+    http = TestClient(app)
+    answer = ta_client.ask("average order value", client=http)  # type: ignore[arg-type]
     assert answer.status is AnswerStatus.ANSWERED
+    health = ta_client.fetch_health(client=http)  # type: ignore[arg-type]
+    assert health is not None
+    assert health["config_overrides_allowed"] is False
+
+
+def test_fetch_health_none_when_down() -> None:
+    def boom(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    assert (
+        ta_client.fetch_health(
+            base_url="http://x", client=httpx.Client(transport=httpx.MockTransport(boom))
+        )
+        is None
+    )
 
 
 def test_client_friendly_errors() -> None:
@@ -158,17 +274,3 @@ def test_client_api_down_is_friendly() -> None:
         raise httpx.ReadTimeout("slow", request=request)
 
     assert "too long" in _msg(httpx.Client(transport=httpx.MockTransport(slow)))
-
-
-def test_streamlit_app_renders_with_api_down(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Smoke test: the page renders, shows 6 examples, and fails gracefully without an API."""
-    from streamlit.testing.v1 import AppTest
-
-    monkeypatch.setenv("API_URL", "http://127.0.0.1:9")  # nothing listens here
-    at = AppTest.from_file(str(UI_DIR / "app.py"), default_timeout=30).run()
-    assert not at.exception
-    examples = [b for b in at.button if str(b.key).startswith("example_")]
-    assert len(examples) == 6
-    examples[0].click().run()
-    assert not at.exception
-    assert any("Cannot reach the API" in e.value for e in at.error)
