@@ -52,7 +52,9 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 - [ ] Experiment 2 chart (Haiku vs Sonnet vs Opus; needs an API key)
 
 ## M5: Polish
-- [ ] ADRs 0001–0006, README with results table, architecture diagram
+- [x] first docs pass: README skeleton (results pending), `docs/architecture.md`, ADRs 0001/0003/0006 + index
+- [ ] ADRs 0002/0004/0005, README results table filled from a real anthropic run
+- [ ] LICENSE file (pyproject declares MIT; needs the owner name, brief still says `CHANGE ME`)
 - [ ] 2-minute demo script; deploy (default: Docker Compose on a small VM)
 
 ## M6 (optional): Snowflake benchmark
