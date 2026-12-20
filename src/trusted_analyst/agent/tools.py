@@ -130,12 +130,12 @@ TOOL_SPECS: Final[dict[str, dict[str, Any]]] = {
                 "answer": {"type": "string", "description": "1-4 sentences for the user."},
                 "result_id": {
                     "type": "string",
-                    "description": "Result holding the final table (required when answered).",
+                    "description": "Result holding the final table (required when answered and "
+                    "always when several results exist).",
                 },
                 "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
                 "confidence_reason": {"type": "string"},
                 "assumptions": {"type": "array", "items": {"type": "string"}},
-                "metrics_used": {"type": "array", "items": {"type": "string"}},
                 "chart": {"type": "string", "enum": ["line", "bar", "none"]},
             },
             "required": ["status", "answer", "confidence", "confidence_reason"],

@@ -95,7 +95,7 @@ def test_raw_sql_answer_records_sql_input(make_agent: MakeAgent) -> None:
     a = ask(h)
     assert a.query_path is QueryPath.RAW_SQL
     assert a.tool_calls[0].input == {"sql": sql}
-    assert a.metrics_used == ("gmv",)  # unknown names dropped
+    assert a.metrics_used == ()  # raw SQL never claims a governed metric (review item 6)
     assert "not a governed metric" in a.confidence.reason
 
 

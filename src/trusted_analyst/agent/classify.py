@@ -15,6 +15,9 @@ if TYPE_CHECKING:
 
 _JSON_OBJECT: Final = re.compile(r"\{.*\}", re.DOTALL)
 _LABELS: Final = {c.value: c for c in QuestionClass}
+# `<question>` is the only wrapper tag the agent uses (tool output goes back as JSON). Any
+# spelling of it inside user text (case, whitespace, attributes) is neutralised.
+_WRAPPER_TAG: Final = re.compile(r"<\s*(/?)\s*question\b[^>]*>", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -27,7 +30,7 @@ class Classification:
 
 def wrap_question(question: str) -> str:
     # The question is user data. Neutralise tag look-alikes so it cannot close the wrapper.
-    safe = question.replace("<question>", "(question)").replace("</question>", "(/question)")
+    safe = _WRAPPER_TAG.sub(lambda m: "(" + m.group(1) + "question)", question)
     return f"<question>\n{safe}\n</question>"
 
 

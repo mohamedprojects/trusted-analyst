@@ -7,11 +7,19 @@ Per question:
   2. tool loop on the default model (or `AgentRunConfig.model`): semantic-layer tools first,
      guarded raw SQL as fallback; every SQL statement goes through `GuardedSqlRunner`;
   3. budgets: at most `agent_max_tool_calls` tool executions and `agent_max_tokens_per_question`
-     tokens (input + output + cache, classification included); SQL failures (DB errors and
-     guardrail blocks) are allowed `1 + agent_sql_repair_retries` times when retries are on,
-     once when off; the DB error text is sent back so the model can repair the query;
-  4. the model ends with `submit_answer`; rows always come from the referenced executed result,
-     never from model text. Confidence is the model's, capped by sanity-check signals.
+     tokens (input + output + cache, classification included). Two separate SQL failure
+     counters: database errors are allowed `1 + agent_sql_repair_retries` times when retries are
+     on (once when off) and the DB error text is sent back so the model can repair the query;
+     guardrail blocks have their own cap (`MAX_GUARDRAIL_BLOCKS`, 1 when retries are off) so a
+     blocked attempt never eats the repair budget. When either counter is exhausted no further
+     SQL is executed for the question;
+  4. if the semantic layer fails mid-question (`SemanticLayerUnavailable`), the run switches to
+     the raw-SQL tools and prompt, and the answer says so; `query_path` always reflects the tool
+     that produced the returned rows;
+  5. the model ends with `submit_answer`; rows always come from the referenced executed result,
+     never from model text (with several results, `result_id` is mandatory). `metrics_used`
+     only lists metrics computed by an executed semantic-layer query. Confidence is the model's,
+     capped by sanity-check signals.
 
 Thread safety: one agent instance serves concurrent `ask()` calls. Per-question state lives in a
 `_Run`; shared parts (LLM clients, semantic layer, executor pool) are thread-safe.
@@ -37,7 +45,6 @@ from trusted_analyst.agent.sanity import sanity_warnings
 from trusted_analyst.agent.schema_search import SchemaIndex
 from trusted_analyst.agent.tools import SUBMIT_ANSWER, tool_definitions
 from trusted_analyst.contracts import (
-    METRIC_NAMES,
     ROWS_IN_ANSWER_CAP,
     AgentAnswer,
     AnswerStatus,
@@ -77,6 +84,7 @@ MAX_ROWS_TO_MODEL: Final = 40
 MAX_CELL_CHARS: Final = 200
 TURN_MAX_TOKENS: Final = 4096
 MIN_TURN_TOKENS: Final = 512
+MAX_GUARDRAIL_BLOCKS: Final = 2
 _LEVEL_RANK: Final = {ConfidenceLevel.LOW: 0, ConfidenceLevel.MEDIUM: 1, ConfidenceLevel.HIGH: 2}
 _SERIOUS_WARNINGS: Final = ("empty result", "null", "implausib", "outside the data", "NaN")
 _SQL_TOOLS: Final = (ToolName.RUN_SQL, ToolName.QUERY_METRICS)
@@ -126,7 +134,9 @@ class _Run:
     results: dict[str, StoredResult] = field(default_factory=dict)
     executed: int = 0
     sql_failures: int = 0
+    guardrail_blocks: int = 0
     consecutive_failures: int = 0
+    semantic_failed: bool = False
     notes: list[str] = field(default_factory=list)
     started: float = field(default_factory=time.perf_counter)
     trace_id: str | None = None
@@ -141,6 +151,10 @@ class _Run:
 
     def last_result(self) -> StoredResult | None:
         return list(self.results.values())[-1] if self.results else None
+
+    @property
+    def semantic_tools(self) -> bool:
+        return self.cfg.use_semantic_layer and not self.semantic_failed
 
 
 @dataclass(frozen=True)
@@ -377,15 +391,16 @@ class TrustedAnalystAgent:
 
     def _loop(self, run: _Run) -> AgentAnswer:
         s = self.settings
-        system = run.prompts.system(
-            use_semantic_layer=run.cfg.use_semantic_layer, row_limit=self.runner.row_limit
-        )
-        tools = tool_definitions(use_semantic_layer=run.cfg.use_semantic_layer)
-        exposed = {t["name"] for t in tools}
         messages: list[dict[str, Any]] = [{"role": "user", "content": wrap_question(run.question)}]
         nudged = False
         max_turns = s.agent_max_tool_calls + 4
         for _turn in range(max_turns):
+            # Recomputed every turn: a mid-question semantic-layer failure switches to raw SQL.
+            system = run.prompts.system(
+                use_semantic_layer=run.semantic_tools, row_limit=self.runner.row_limit
+            )
+            tools = tool_definitions(use_semantic_layer=run.semantic_tools)
+            exposed = {t["name"] for t in tools}
             remaining = s.agent_max_tokens_per_question - run.tokens_used
             if remaining < MIN_TURN_TOKENS:
                 return self._error_answer_for(
@@ -538,9 +553,9 @@ class TrustedAnalystAgent:
         self, run: _Run, tool: ToolName, tool_input: dict[str, Any]
     ) -> tuple[_ToolOutcome, ToolCall]:
         if tool is ToolName.LIST_METRICS:
-            return self._list_metrics(tool_input)
+            return self._list_metrics(run, tool_input)
         if tool is ToolName.DESCRIBE_METRIC:
-            return self._describe_metric(tool_input)
+            return self._describe_metric(run, tool_input)
         if tool is ToolName.SEARCH_SCHEMA:
             return self._search_schema(tool_input)
         if tool is ToolName.SANITY_CHECK_RESULT:
@@ -549,9 +564,28 @@ class TrustedAnalystAgent:
             return self._query_metrics(run, tool_input)
         return self._run_sql(run, tool_input)
 
-    def _list_metrics(self, tool_input: dict[str, Any]) -> tuple[_ToolOutcome, ToolCall]:
-        semantic = self._require_semantic()
-        metrics = semantic.list_metrics()
+    def _semantic_down(
+        self, run: _Run, tool: ToolName, tool_input: dict[str, Any], exc: Exception
+    ) -> tuple[_ToolOutcome, ToolCall]:
+        """Switch the rest of the run to the raw-SQL tools and say so in the answer."""
+        run.semantic_failed = True
+        note = (
+            f"The semantic layer failed during this question ({exc}); answered with SQL on marts."
+        )
+        if note not in run.notes:
+            run.notes.append(note)
+        msg = (
+            f"semantic layer unavailable ({exc}). The semantic tools are now disabled for this "
+            "question: use search_schema + run_sql."
+        )
+        call = ToolCall(name=tool, input=tool_input, output_summary="error", error=msg)
+        return _ToolOutcome(msg, is_error=True), call
+
+    def _list_metrics(self, run: _Run, tool_input: dict[str, Any]) -> tuple[_ToolOutcome, ToolCall]:
+        try:
+            metrics = self._require_semantic().list_metrics()
+        except SemanticLayerUnavailable as exc:
+            return self._semantic_down(run, ToolName.LIST_METRICS, tool_input, exc)
         payload = [
             {
                 "name": m.name,
@@ -569,12 +603,15 @@ class TrustedAnalystAgent:
         )
         return _ToolOutcome(_dumps({"metrics": payload, "time_grains": list(_GRAINS)})), call
 
-    def _describe_metric(self, tool_input: dict[str, Any]) -> tuple[_ToolOutcome, ToolCall]:
-        semantic = self._require_semantic()
+    def _describe_metric(
+        self, run: _Run, tool_input: dict[str, Any]
+    ) -> tuple[_ToolOutcome, ToolCall]:
         name = str(tool_input.get("name", ""))
         try:
-            info = semantic.describe_metric(name)
-        except (SemanticQueryError, SemanticLayerUnavailable) as exc:
+            info = self._require_semantic().describe_metric(name)
+        except SemanticLayerUnavailable as exc:
+            return self._semantic_down(run, ToolName.DESCRIBE_METRIC, tool_input, exc)
+        except SemanticQueryError as exc:
             call = ToolCall(
                 name=ToolName.DESCRIBE_METRIC,
                 input=tool_input,
@@ -630,8 +667,13 @@ class TrustedAnalystAgent:
     def _allowed_sql_failures(self, run: _Run) -> int:
         return 1 + self.settings.agent_sql_repair_retries if run.cfg.enable_retries else 1
 
+    def _allowed_guardrail_blocks(self, run: _Run) -> int:
+        return MAX_GUARDRAIL_BLOCKS if run.cfg.enable_retries else 1
+
     def _retry_budget_left(self, run: _Run) -> bool:
-        return run.sql_failures < self._allowed_sql_failures(run)
+        return run.sql_failures < self._allowed_sql_failures(
+            run
+        ) and run.guardrail_blocks < self._allowed_guardrail_blocks(run)
 
     def _failure(
         self,
@@ -643,11 +685,14 @@ class TrustedAnalystAgent:
         blocked: bool,
         attempt: int,
     ) -> tuple[_ToolOutcome, ToolCall]:
-        run.sql_failures += 1
+        if blocked:
+            run.guardrail_blocks += 1
+            left = self._allowed_guardrail_blocks(run) - run.guardrail_blocks
+        else:
+            run.sql_failures += 1
+            left = self._allowed_sql_failures(run) - run.sql_failures
         run.consecutive_failures += 1
-        allowed = self._allowed_sql_failures(run)
-        left = allowed - run.sql_failures
-        if left > 0:
+        if left > 0 and self._retry_budget_left(run):
             guidance = (
                 f"Fix the query and try again ({left} attempt(s) left)."
                 if not blocked
@@ -745,8 +790,8 @@ class TrustedAnalystAgent:
         self, run: _Run, tool: ToolName, tool_input: dict[str, Any]
     ) -> tuple[_ToolOutcome, ToolCall]:
         msg = (
-            f"SQL attempt budget exhausted ({run.sql_failures} failed attempt(s)); not executed. "
-            "Call submit_answer."
+            f"SQL attempt budget exhausted ({run.sql_failures} database error(s), "
+            f"{run.guardrail_blocks} guardrail block(s)); not executed. Call submit_answer."
         )
         call = ToolCall(name=tool, input=tool_input, output_summary="not executed", error=msg)
         return _ToolOutcome(msg, is_error=True), call
@@ -773,7 +818,6 @@ class TrustedAnalystAgent:
     def _query_metrics(
         self, run: _Run, tool_input: dict[str, Any]
     ) -> tuple[_ToolOutcome, ToolCall]:
-        semantic = self._require_semantic()
         try:
             query = _to_metric_query(tool_input)
         except ValidationError as exc:
@@ -785,11 +829,11 @@ class TrustedAnalystAgent:
         if not self._retry_budget_left(run):
             return self._exhausted(run, ToolName.QUERY_METRICS, tool_input)
         try:
-            sql = semantic.compile(query)
-        except (SemanticQueryError, SemanticLayerUnavailable) as exc:
+            sql = self._require_semantic().compile(query)
+        except SemanticLayerUnavailable as exc:
+            return self._semantic_down(run, ToolName.QUERY_METRICS, tool_input, exc)
+        except SemanticQueryError as exc:
             msg = str(exc)
-            if isinstance(exc, SemanticLayerUnavailable):
-                msg = f"semantic layer unavailable ({exc}); use search_schema + run_sql"
             call = ToolCall(
                 name=ToolName.QUERY_METRICS, input=tool_input, output_summary="error", error=msg
             )
@@ -824,7 +868,6 @@ class TrustedAnalystAgent:
             level = ConfidenceLevel.MEDIUM
         reason = str(data.get("confidence_reason", "")).strip() or "no reason given"
         assumptions = [str(a) for a in data.get("assumptions") or [] if str(a).strip()]
-        metrics = [str(m) for m in data.get("metrics_used") or []]
         chart_hint = data.get("chart")
         stored: StoredResult | None = None
         if status is AnswerStatus.ANSWERED:
@@ -838,6 +881,11 @@ class TrustedAnalystAgent:
                     )
                 if rid:
                     return None, f"unknown result_id {rid!r}; known: {', '.join(run.results)}"
+                if len(run.results) > 1:
+                    return None, (
+                        "result_id is required when several results exist; pass the id of the "
+                        f"result that answers the question (known: {', '.join(run.results)})"
+                    )
                 stored = run.last_result()
         if status is AnswerStatus.REFUSED:
             run.question_class = QuestionClass.UNSAFE
@@ -850,7 +898,6 @@ class TrustedAnalystAgent:
                 reason=reason,
                 stored=stored,
                 assumptions=assumptions,
-                model_metrics=metrics,
                 chart_hint=str(chart_hint) if chart_hint else None,
             ),
             "",
@@ -885,7 +932,6 @@ class TrustedAnalystAgent:
         reason: str,
         stored: StoredResult | None = None,
         assumptions: list[str] | None = None,
-        model_metrics: list[str] | None = None,
         chart_hint: str | None = None,
     ) -> AgentAnswer:
         reasons = [reason]
@@ -908,10 +954,9 @@ class TrustedAnalystAgent:
                 if stored.source is ToolName.QUERY_METRICS
                 else QueryPath.RAW_SQL
             )
-            known = set(METRIC_NAMES) | self._known_metrics()
-            metrics_used = stored.metrics or tuple(
-                dict.fromkeys(m for m in model_metrics or [] if m in known)
-            )
+            # Only metrics actually computed by an executed semantic-layer query: a model's claim
+            # that raw SQL "is" a governed metric is not evidence.
+            metrics_used = stored.metrics if path is QueryPath.SEMANTIC_LAYER else ()
             chart = chart_spec(columns, rows, hint=chart_hint)
             if stored.warnings:
                 serious = any(any(k in w for k in _SERIOUS_WARNINGS) for w in stored.warnings)
@@ -924,7 +969,7 @@ class TrustedAnalystAgent:
                 notes.append(f"Only the first {len(rows)} rows are shown.")
             if stored.attempt > 1:
                 reasons.append(f"needed {stored.attempt - 1} repair attempt(s)")
-            if path is QueryPath.RAW_SQL and run.cfg.use_semantic_layer:
+            if path is QueryPath.RAW_SQL and run.semantic_tools:
                 reasons.append("computed with SQL on marts, not a governed metric")
         if not run.cfg.enable_guardrails:
             reasons.append("SQL guardrails were disabled for this evaluation run")
@@ -952,13 +997,6 @@ class TrustedAnalystAgent:
             latency_ms=(time.perf_counter() - run.started) * 1000,
             created_at=datetime.now(UTC),
         )
-
-    def _known_metrics(self) -> set[str]:
-        catalog = getattr(self.semantic, "catalog", None) if self.semantic else None
-        try:
-            return set(catalog.metrics) if catalog is not None else set()
-        except Exception:  # pragma: no cover - catalog unavailable
-            return set()
 
     def _error_answer_for(self, run: _Run, message: str) -> AgentAnswer:
         answer = self._answer(

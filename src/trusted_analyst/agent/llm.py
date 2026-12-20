@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, runtime_checkable
@@ -71,31 +72,55 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class ModelPrice:
+    """USD per million tokens. `cache_write` is the 5-minute cache write (what we send)."""
+
     input: float
     output: float
     cache_read: float
-    cache_write: float  # 5-minute cache writes (1.25x input)
-    # long-context tier: when the whole prompt exceeds `long_context_threshold` tokens
+    cache_write: float
+    cache_write_1h: float
+    # Long-context tier: applies to the WHOLE request when input + cache reads + cache writes
+    # exceed `long_context_threshold` tokens.
     long_context_threshold: int | None = None
     long_input: float | None = None
     long_output: float | None = None
+    long_cache_read: float | None = None
+    long_cache_write: float | None = None
 
 
-# Approximate first-party Anthropic list prices (cached 2026-11). Keep in sync with
-# https://platform.claude.com/docs pricing when reporting numbers; cost is an estimate, the
-# Console bill is the truth. Cache reads for Haiku 5.5 are assumed at 0.1x input.
+# The ONE place model ids map to prices. First-party Anthropic API, USD per MTok:
+# input / output / cache read / 5m cache write / 1h cache write.
+# Verified against the platform pricing page 2026-12-20 for claude-opus-5-5, claude-sonnet-5-5,
+# claude-haiku-5-5 (both tiers) and claude-haiku-4-5. Cache-read multiplier: 0.05x input for
+# Opus 5.5 and Sonnet 5.5, 0.1x for the others; cache writes 1.25x (5m) and 2x (1h) input.
+# The remaining ids use their published input/output list prices with those standard
+# multipliers. An id not in this table costs 0 with a warning: never a guessed price.
 PRICES_PER_MTOK: Final[Mapping[str, ModelPrice]] = {
-    "claude-opus-5-5": ModelPrice(4.00, 20.00, 0.20, 5.00),
-    "claude-opus-5": ModelPrice(5.00, 25.00, 0.50, 6.25),
-    "claude-opus-4-8": ModelPrice(5.00, 25.00, 0.50, 6.25),
-    "claude-opus-4-7": ModelPrice(5.00, 25.00, 0.50, 6.25),
-    "claude-opus-4-6": ModelPrice(5.00, 25.00, 0.50, 6.25),
-    "claude-sonnet-5-5": ModelPrice(2.00, 10.00, 0.10, 2.50),
-    "claude-sonnet-5": ModelPrice(2.00, 10.00, 0.20, 2.50),
-    "claude-sonnet-4-6": ModelPrice(3.00, 15.00, 0.30, 3.75),
-    "claude-haiku-5-5": ModelPrice(0.10, 0.50, 0.01, 0.125, 100_000, 0.50, 2.50),
-    "claude-haiku-4-5": ModelPrice(1.00, 5.00, 0.10, 1.25),
+    "claude-opus-5-5": ModelPrice(4.00, 20.00, 0.20, 5.00, 8.00),
+    "claude-sonnet-5-5": ModelPrice(2.00, 10.00, 0.10, 2.50, 4.00),
+    "claude-haiku-5-5": ModelPrice(
+        0.10,
+        0.50,
+        0.01,
+        0.125,
+        0.20,
+        long_context_threshold=100_000,
+        long_input=0.50,
+        long_output=2.50,
+        long_cache_read=0.05,
+        long_cache_write=0.625,
+    ),
+    "claude-haiku-4-5": ModelPrice(1.00, 5.00, 0.10, 1.25, 2.00),
+    "claude-opus-5": ModelPrice(5.00, 25.00, 0.50, 6.25, 10.00),
+    "claude-opus-4-8": ModelPrice(5.00, 25.00, 0.50, 6.25, 10.00),
+    "claude-opus-4-7": ModelPrice(5.00, 25.00, 0.50, 6.25, 10.00),
+    "claude-opus-4-6": ModelPrice(5.00, 25.00, 0.50, 6.25, 10.00),
+    "claude-sonnet-5": ModelPrice(2.00, 10.00, 0.20, 2.50, 4.00),
+    "claude-sonnet-4-6": ModelPrice(3.00, 15.00, 0.30, 3.75, 6.00),
 }
+# Suffixes that still name the same model: a date snapshot, or a provider version tag.
+_ID_SUFFIX: Final = re.compile(r"^(-\d{8}|[@:].*|-v\d+(:\d+)?)$")
+_warned_unpriced: set[str] = set()
 
 # Models that accept `output_config.effort` (Claude 4.6+ generation).
 _EFFORT_MODEL_PREFIXES: Final = (
@@ -116,11 +141,11 @@ ROLE_EFFORT: Final[Mapping[ModelRole, str]] = {
 
 
 def price_for(model: str) -> ModelPrice | None:
-    """Exact id, else the longest table key the id starts with (dated / suffixed variants)."""
+    """Exact id, or a table id followed only by a date / version suffix; else None."""
     key = model.lower().removeprefix("anthropic/").removeprefix("anthropic.")
     if key in PRICES_PER_MTOK:
         return PRICES_PER_MTOK[key]
-    matches = [k for k in PRICES_PER_MTOK if key.startswith(k)]
+    matches = [k for k in PRICES_PER_MTOK if key.startswith(k) and _ID_SUFFIX.match(key[len(k) :])]
     return PRICES_PER_MTOK[max(matches, key=len)] if matches else None
 
 
@@ -135,21 +160,23 @@ def estimate_cost_usd(
     """USD for one call. `input_tokens` excludes cache reads/writes (Anthropic usage semantics)."""
     price = price_for(model)
     if price is None:
+        if model not in _warned_unpriced:
+            _warned_unpriced.add(model)
+            logger.warning("no price for model %r: its cost is recorded as 0", model)
         return 0.0
     prompt_total = input_tokens + cache_read_tokens + cache_write_tokens
     p_in, p_out = price.input, price.output
-    if (
-        price.long_context_threshold is not None
-        and prompt_total > price.long_context_threshold
-        and price.long_input is not None
-        and price.long_output is not None
-    ):
-        p_in, p_out = price.long_input, price.long_output
+    p_read, p_write = price.cache_read, price.cache_write
+    if price.long_context_threshold is not None and prompt_total > price.long_context_threshold:
+        p_in = price.long_input if price.long_input is not None else p_in
+        p_out = price.long_output if price.long_output is not None else p_out
+        p_read = price.long_cache_read if price.long_cache_read is not None else p_read
+        p_write = price.long_cache_write if price.long_cache_write is not None else p_write
     cost = (
         input_tokens * p_in
         + output_tokens * p_out
-        + cache_read_tokens * price.cache_read
-        + cache_write_tokens * price.cache_write
+        + cache_read_tokens * p_read
+        + cache_write_tokens * p_write
     )
     return round(cost / 1_000_000, 8)
 

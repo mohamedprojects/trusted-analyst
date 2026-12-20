@@ -355,7 +355,6 @@ class _Policy:
                 confidence="low" if warnings else "high",
                 confidence_reason="computed by the warehouse"
                 + (f"; warnings: {'; '.join(warnings)}" if warnings else ""),
-                metrics_used=[plan.metric] if last.get("source") == "query_metrics" else [],
                 assumptions=["Order metrics are attributed to the purchase date."],
                 chart=chart,
             )
