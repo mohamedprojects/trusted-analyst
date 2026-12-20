@@ -221,6 +221,8 @@ def _verify_main(ro: Conn, live_fp: dict[str, Any]) -> int:
     drift: list[str] = []
     for path in yaml_files("all"):
         meta, _ = read_fixture_file(fixture_path_for(path))
+        if not any(q.expected_sql for q in load_yaml_questions(path)):
+            continue  # no SQL questions, no fixtures
         stored = meta.get("fingerprint")
         if stored is None:
             drift.append(f"{path.name}: fixture meta has no warehouse fingerprint")

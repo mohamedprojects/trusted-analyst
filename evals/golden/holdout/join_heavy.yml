@@ -55,16 +55,17 @@
   notes: Counts orders, not reviews (an order can have several reviews).
 
 - id: join_heavy-023
-  question: How much GMV comes from repeat customers compared with one-time customers?
+  question: "How much GMV comes from repeat customers compared with one-time customers? Label the groups repeat_customer and one_time_customer."
   category: join_heavy
   difficulty: 3
   expected_sql: |
-    select c.is_repeat_customer,
+    select case when c.is_repeat_customer then 'repeat_customer' else 'one_time_customer' end as customer_type,
            round(sum(i.price), 2) as gmv
     from marts.fct_order_items i
     join marts.fct_orders o on o.order_id = i.order_id
     join marts.dim_customers c on c.customer_key = o.customer_key
     where i.is_valid_order
-    group by c.is_repeat_customer
-    order by c.is_repeat_customer
-  notes: Repeat means more than one valid order. Two rows.
+    group by 1
+    order by 1
+  notes: Repeat means more than one valid order. Two rows labelled by the question.
+

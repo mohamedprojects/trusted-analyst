@@ -100,10 +100,106 @@ def test_dates_and_months_across_representations() -> None:
     assert not cmp([("2017-11-01",)], [("2017-12-01",)]).match
 
 
-def test_booleans_are_not_numbers() -> None:
+def test_booleans_equal_one_and_zero() -> None:
     assert cmp([(True,)], [(True,)]).match
-    assert not cmp([(True,)], [(1,)]).match
+    assert cmp([(True,)], [(1,)]).match
+    assert cmp([(1,)], [(True,)]).match
     assert cmp([(False,)], [("false",)]).match
+    assert cmp([(False,)], [(0,)]).match
+    assert cmp([("true",)], [(1,)]).match
+    assert not cmp([(True,)], [(0,)]).match
+    assert not cmp([(True,)], [(2,)]).match
+
+
+def test_whole_numbers_are_compared_exactly_whatever_the_tolerance() -> None:
+    assert not cmp([(2017,)], [(2018,)], tolerance=0.05).match  # a shifted year
+    assert not cmp([(99441,)], [(99440,)], tolerance=0.01).match  # a count off by one
+    assert not cmp([(1000,)], [(1004,)], tolerance=0.01).match
+    assert cmp([(99441,)], [(99441.0,)], tolerance=0.01).match
+    assert cmp([(13.0,)], [(13.1,)], tolerance=0.01).match  # a float is a measure, not a count
+
+
+def test_whole_numbers_inside_rows_are_part_of_the_row_key() -> None:
+    exp = [(2016, 10.0), (2017, 20.0), (2018, 30.0)]
+    shifted = [(2017, 10.0), (2018, 20.0), (2019, 30.0)]
+    assert not cmp(exp, shifted, exp_cols=("y", "g"), act_cols=("y", "g"), tolerance=0.05).match
+    assert cmp(exp, list(reversed(exp)), exp_cols=("y", "g"), act_cols=("y", "g")).match
+
+
+def test_default_tolerance_is_a_tenth_of_a_percent() -> None:
+    q = make_question(columns=("x",), rows=((100.0,),))
+    ok = make_answer(columns=("x",), rows=({"x": 100.05},), sql="select 1")
+    bad = make_answer(columns=("x",), rows=({"x": 100.5},), sql="select 1")
+    assert score_execution(q, ok).match
+    assert not score_execution(q, bad).match
+
+
+def test_percent_vs_fraction_scale() -> None:
+    # fraction expected, percent answered: accepted unless strict_scale
+    assert cmp([(0.215,)], [(21.5,)], exp_cols=("r",), act_cols=("r",)).match
+    assert not cmp([(0.215,)], [(21.5,)], exp_cols=("r",), act_cols=("r",), strict_scale=True).match
+    # the factor is applied to the whole column, never to single cells
+    exp = [("a", 0.1), ("b", 0.2)]
+    assert cmp(exp, [("a", 10.0), ("b", 20.0)], exp_cols=("k", "r"), act_cols=("k", "r")).match
+    assert not cmp(exp, [("a", 10.0), ("b", 0.2)], exp_cols=("k", "r"), act_cols=("k", "r")).match
+    # a percent column that is not 100x the expected values never matches
+    assert not cmp([(0.215,)], [(22.5,)], exp_cols=("r",), act_cols=("r",)).match
+    # expected values outside [0, 1] are not rescaled
+    assert not cmp([(215.0,)], [(2.15,)], exp_cols=("v",), act_cols=("v",)).match
+    # 0 and 1 alone are counts or flags, not shares
+    assert not cmp([(0.0,)], [(0.0,), (1.0,)], exp_cols=("r",), act_cols=("r",)).match
+
+
+def test_at_most_one_extra_numeric_column() -> None:
+    exp = [("SP", 10.0)]
+    assert cmp(exp, [("SP", 10.0, 3.5)], exp_cols=("s", "g"), act_cols=("s", "g", "x")).match
+    v = cmp(exp, [("SP", 10.0, 3.5, 7.5)], exp_cols=("s", "g"), act_cols=("s", "g", "x", "y"))
+    assert not v.match
+    assert "extra numeric" in v.reason
+    # extra text and date columns are free
+    assert cmp(
+        exp,
+        [("SP", 10.0, "brazil", date(2017, 1, 1))],
+        exp_cols=("s", "g"),
+        act_cols=("s", "g", "c", "d"),
+    ).match
+
+
+def test_duplicate_rows_match_one_to_one() -> None:
+    # the tolerance must never let one answer row stand for two expected rows
+    assert not cmp([(1.0,), (5.0,)], [(1.0,), (1.0004,)], tolerance=0.001).match
+    assert not cmp([(1.0,), (1.0004,)], [(1.0,), (7.0,)], tolerance=0.001).match
+    assert cmp([(5.0,), (5.0,)], [(5.0,), (5.0,)]).match
+    assert not cmp([(5.0,), (5.0,)], [(5.0,), (6.0,)]).match
+
+
+def test_matching_is_bipartite_not_greedy() -> None:
+    # expected A (1.001) fits both answer rows, expected B (0.9995) fits only the first. A greedy
+    # pass that gives A the first answer row leaves B unmatched; the assignment exists.
+    assert cmp([(1.001,), (0.9995,)], [(1.0,), (1.002,)], tolerance=0.001).match
+
+
+def test_alternatives_are_accepted_readings() -> None:
+    q = make_question(
+        columns=("n",),
+        rows=((10,),),
+        alternatives=((("n",), ((5,),)), (("n",), ((20,),))),
+    )
+    for n, matched in ((10, "primary"), (5, "alternative-1"), (20, "alternative-2")):
+        v = score_execution(q, make_answer(columns=("n",), rows=({"n": n},), sql="select 1"))
+        assert v.match
+        assert v.matched == matched
+    assert not score_execution(
+        q, make_answer(columns=("n",), rows=({"n": 7},), sql="select 1")
+    ).match
+
+
+def test_year_as_date_is_not_the_integer_year_and_quarters_are_dates() -> None:
+    assert not cmp([(2017,)], [("2017-01-01",)]).match
+    assert not cmp([(2017,)], [(date(2017, 1, 1),)]).match
+    assert cmp([("2017-04-01",)], [("2017-Q2",)]).match
+    assert cmp([("2017-04-01",)], [("Q2 2017",)]).match
+    assert not cmp([("2017-04-01",)], [("2017-Q3",)]).match
 
 
 def test_extra_columns_are_allowed_and_found_anywhere() -> None:
@@ -174,7 +270,10 @@ def test_rows_without_declared_columns_use_dict_keys() -> None:
 
 def test_normalise_and_jsonable() -> None:
     assert normalise(Decimal("1.50")).value == 1.5
-    assert normalise(True).kind == "bool"
+    assert (normalise(True).kind, normalise(True).value) == ("num", 1.0)
+    assert normalise(False).value == 0.0
+    assert normalise(5).is_int
+    assert not normalise(5.0).is_int
     assert normalise("  Hello   World ").value == "hello world"
     assert to_jsonable(Decimal("6735.00")) == 6735.0
     assert to_jsonable(Decimal("12")) == 12

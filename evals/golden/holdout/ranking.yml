@@ -1,18 +1,20 @@
 # HOLDOUT SPLIT: never tune prompts, retrieval, examples or code on these questions.
 # Run only with `python -m evals.run --suite holdout` at milestones.
 - id: ranking-003
-  question: Who are the top 10 sellers by GMV?
+  question: Among sellers with at least 50 items sold on valid orders, which 5 have the highest freight-to-merchandise ratio, meaning total freight divided by total item price?
   category: ranking
-  difficulty: 2
+  difficulty: 3
   order_sensitive: true
   expected_sql: |
     select seller_id,
-           round(sum(price), 2) as gmv
+           round(sum(freight_value) / sum(price), 4) as freight_ratio
     from marts.fct_order_items
     where is_valid_order
     group by seller_id
-    order by gmv desc
-    limit 10
+    having count(*) >= 50
+    order by freight_ratio desc, seller_id
+    limit 5
+  notes: "Valid orders only; the 50-item floor is in the question."
 
 - id: ranking-008
   question: Rank the payment types by total payment value.
@@ -42,17 +44,19 @@
   notes: dim_customers holds each customer's latest location.
 
 - id: ranking-018
-  question: Which 5 states are home to the most sellers?
+  question: What are the 3 most common installment counts on credit card payments?
   category: ranking
-  difficulty: 1
+  difficulty: 2
   order_sensitive: true
   expected_sql: |
-    select seller_state,
-           count(*) as sellers
-    from marts.dim_sellers
-    group by seller_state
-    order by sellers desc, seller_state
-    limit 5
+    select payment_installments as installments,
+           count(*) as payments
+    from marts.fct_payments
+    where payment_type = 'credit_card'
+    group by 1
+    order by payments desc, installments
+    limit 3
+  notes: Counted per payment row, credit_card only.
 
 - id: ranking-023
   question: Which 5 sellers have served the most distinct customers on valid orders?

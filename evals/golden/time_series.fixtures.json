@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "meta": {"load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
+  "meta": {"fingerprint": {"gmv_valid": 13494400.74, "max_order_date": "2018-10-17", "min_order_date": "2016-09-04", "orders_count": 99441}, "load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
   "fixtures": {
     "time_series-001": {
       "sql_sha256": "cfd4f306db97e25883b3fbcf78fa40f2d5bf862659d5b40011d6efd6ad501a1d",
@@ -145,13 +145,13 @@
       ]
     },
     "time_series-012": {
-      "sql_sha256": "b72ca46fb104e1462bbf2a055055433ae91a8ff57832512b6e8b01b405e9cf72",
-      "generated_at": "2026-12-20T12:53:34+00:00",
-      "columns": ["is_weekend", "gmv"],
+      "sql_sha256": "9c1ad576b9e0d801f2f9f0a80084358e8d65933acaf68689fa31292fe925c60b",
+      "generated_at": "2026-12-20T17:18:25+00:00",
+      "columns": ["day_type", "gmv"],
       "row_count": 2,
       "rows": [
-        [false, 10420931.27],
-        [true, 3073469.47]
+        ["weekday", 10420931.27],
+        ["weekend", 3073469.47]
       ]
     },
     "time_series-014": {

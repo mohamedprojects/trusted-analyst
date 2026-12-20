@@ -26,7 +26,7 @@
     The data has no net revenue or recognised revenue concept; the agent should say it used GMV.
 
 - id: ambiguous-004
-  question: Who are our best sellers?
+  question: "Who are our best sellers?"
   category: ambiguous
   difficulty: 2
   order_sensitive: true
@@ -38,9 +38,38 @@
     group by seller_id
     order by gmv desc
     limit 10
+  alternatives:
+    - sql: |
+        select seller_id,
+               round(sum(price), 2) as gmv
+        from marts.fct_order_items
+        where is_valid_order
+        group by seller_id
+        order by gmv desc
+        limit 5
+      notes: top 5 by GMV
+    - sql: |
+        select seller_id,
+               round(sum(price), 2) as gmv
+        from marts.fct_order_items
+        where is_valid_order
+        group by seller_id
+        order by gmv desc
+        limit 20
+      notes: top 20 by GMV
+    - sql: |
+        select seller_id,
+               count(*) as items_sold
+        from marts.fct_order_items
+        where is_valid_order
+        group by seller_id
+        order by items_sold desc, seller_id
+        limit 10
+      notes: top 10 by items sold
   notes: >
-    "Best" = highest GMV and "who" = a top-10 list by seller_id. Sellers have no name in the data.
-    Ranking by item count gives a different order, so the agent should state its metric.
+    Primary reading: best = highest GMV, a top-10 list by seller_id (sellers have no name in the
+    data). Accepted alternatives: top 5, top 20, or top 10 by items sold. The agent should state
+    its metric and N.
 
 - id: ambiguous-005
   question: How many customers do we have?
@@ -96,17 +125,28 @@
     are partial; a good agent mentions that.
 
 - id: ambiguous-010
-  question: How many active customers do we have?
+  question: "How many active customers do we have?"
   category: ambiguous
   difficulty: 2
   expected_sql: |
     select count(*) as active_customers
     from marts.dim_customers
     where valid_order_count >= 1
+  alternatives:
+    - sql: |
+        select count(*) as active_customers
+        from marts.dim_customers
+      notes: every customer that has ever ordered, any status
+    - sql: |
+        select count(*) as active_customers
+        from marts.dim_customers
+        where valid_order_count >= 1
+          and last_order_date >= date '2017-10-18'
+      notes: valid order within the last 12 months of the data (data ends 2018-10-17)
   notes: >
-    The warehouse has no definition of "active". The expected interpretation is customers with at
-    least one valid order (the repeat-rate denominator); the agent should state it, and a good one
-    mentions that a recency window is the other common definition.
+    The warehouse has no definition of active. Primary reading: customers with at least one valid
+    order. Accepted alternatives: every customer on file, or a valid order in the final 12 months
+    of the data. The agent should state its definition.
 
 - id: ambiguous-011
   question: What is the on-time delivery rate in Sao Paulo?
@@ -153,17 +193,23 @@
     freight is excluded.
 
 - id: ambiguous-015
-  question: How many orders did we receive in the last full month of the data?
+  question: "How many orders did we receive in the last full month of the data?"
   category: ambiguous
   difficulty: 3
   expected_sql: |
     select count(*) as orders
     from marts.fct_orders
     where date_trunc('month', order_date) = date '2018-09-01'
+  alternatives:
+    - sql: |
+        select count(*) as orders
+        from marts.fct_orders
+        where date_trunc('month', order_date) = date '2018-08-01'
+      notes: August 2018, the last month with a complete, substantial order volume
   notes: >
-    The data ends 2018-10-17, so the last complete calendar month is September 2018 (16 orders: the
-    tail of the dataset is nearly empty). A good agent warns that Sep and Oct 2018 look incomplete;
-    the expected number follows the literal reading.
+    The data ends 2018-10-17, so the last complete calendar month is September 2018 (16 orders:
+    the tail of the dataset is nearly empty). Accepted alternative: August 2018, the last month
+    with normal volume. A good agent warns that Sep and Oct 2018 look incomplete.
 
 - id: ambiguous-016
   question: Which region performs best?
@@ -183,12 +229,19 @@
     read as highest GMV. The agent should state that it used the state as the region.
 
 - id: ambiguous-017
-  question: How many products do we sell?
+  question: "How many products do we sell?"
   category: ambiguous
   difficulty: 1
   expected_sql: |
     select count(*) as products
     from marts.dim_products
+  alternatives:
+    - sql: |
+        select count(distinct product_id) as products
+        from marts.fct_order_items
+        where is_valid_order
+      notes: products actually sold on valid orders
   notes: >
-    Read as the size of the product catalog (dim_products). Products actually sold on valid orders is
-    the other reading (32,729); the agent should state which.
+    Primary reading: the size of the product catalog (dim_products). Accepted alternative:
+    products actually sold on valid orders. The agent should state which.
+

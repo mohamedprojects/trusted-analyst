@@ -1,15 +1,14 @@
 # HOLDOUT SPLIT: never tune prompts, retrieval, examples or code on these questions.
 # Run only with `python -m evals.run --suite holdout` at milestones.
 - id: aggregation-003
-  question: What was the GMV in 2017?
+  question: What is the 95th percentile of delivery time in days for delivered orders?
   category: aggregation
-  difficulty: 1
+  difficulty: 2
   expected_sql: |
-    select round(sum(price), 2) as gmv
-    from marts.fct_order_items
-    where is_valid_order
-      and extract(year from order_date) = 2017
-  notes: Time attribution is the order purchase date.
+    select round((percentile_cont(0.95) within group (order by delivery_days))::numeric, 2) as p95_delivery_days
+    from marts.fct_orders
+    where is_delivered
+  notes: Continuous percentile (linear interpolation) over fractional delivery days.
 
 - id: aggregation-008
   question: What is our overall freight ratio, meaning freight as a fraction of merchandise value?

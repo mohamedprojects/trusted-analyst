@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "meta": {"load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
+  "meta": {"fingerprint": {"gmv_valid": 13494400.74, "max_order_date": "2018-10-17", "min_order_date": "2016-09-04", "orders_count": 99441}, "load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
   "fixtures": {
     "join_heavy-001": {
       "sql_sha256": "1ee59b2e95b2940c8bae386655684ee759cd7fb9ff9f9aaf8fc2c2cf9e0d6840",
@@ -82,30 +82,28 @@
       ]
     },
     "join_heavy-005": {
-      "sql_sha256": "97ee2ead0c164205978b365cabc11246da926b3abda99857b39110356ad11173",
-      "generated_at": "2026-12-20T12:53:34+00:00",
+      "sql_sha256": "83cba9d2e8a4e5174e44d43cf70e1ae45a2cc527c183c215991f424f4184468c",
+      "generated_at": "2026-12-20T17:18:25+00:00",
       "columns": ["payment_type", "gmv"],
-      "row_count": 5,
+      "row_count": 4,
       "rows": [
         ["boleto", 2377567.71],
         ["credit_card", 10647344.16],
         ["debit_card", 181110.72],
-        ["voucher", 288243.18],
-        [null, 134.97]
+        ["voucher", 288243.18]
       ]
     },
     "join_heavy-006": {
-      "sql_sha256": "396ea2ab65da4bdd04521fd5a39c9314dc9ab8c0859d30e3a75ee38db68659e5",
-      "generated_at": "2026-12-20T12:53:34+00:00",
+      "sql_sha256": "c58506d3ec79c561f100965cacd1eb911923509ca6acd54cdd471968f781b9c9",
+      "generated_at": "2026-12-20T17:18:25+00:00",
       "columns": ["payment_type", "average_review_score"],
-      "row_count": 6,
+      "row_count": 5,
       "rows": [
         ["boleto", 4.0866],
         ["credit_card", 4.0883],
         ["debit_card", 4.1682],
         ["not_defined", 1.6667],
-        ["voucher", 4.0029],
-        [null, 1.0]
+        ["voucher", 4.0029]
       ]
     },
     "join_heavy-007": {
@@ -160,13 +158,13 @@
       ]
     },
     "join_heavy-012": {
-      "sql_sha256": "45b1dfd3a4f83601dce412db250b6eaac5285597c64acf2b68c7dec0a3f3877b",
-      "generated_at": "2026-12-20T12:53:34+00:00",
-      "columns": ["is_delivered_on_time", "average_review_score"],
+      "sql_sha256": "a5818c2f9780753c00d016e768a11daf0c5c9b5f16496785a80fbc4cce96fd85",
+      "generated_at": "2026-12-20T17:18:25+00:00",
+      "columns": ["delivery", "average_review_score"],
       "row_count": 2,
       "rows": [
-        [false, 2.271],
-        [true, 4.29]
+        ["late", 2.271],
+        ["on_time", 4.29]
       ]
     },
     "join_heavy-014": {

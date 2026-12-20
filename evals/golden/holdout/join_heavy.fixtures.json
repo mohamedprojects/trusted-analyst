@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "meta": {"load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
+  "meta": {"fingerprint": {"gmv_valid": 13494400.74, "max_order_date": "2018-10-17", "min_order_date": "2016-09-04", "orders_count": 99441}, "load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
   "fixtures": {
     "join_heavy-003": {
       "sql_sha256": "e18524de49560343e18fd02f3a779898c83c8de5c13b0573817fabe497e9005e",
@@ -66,13 +66,13 @@
       ]
     },
     "join_heavy-023": {
-      "sql_sha256": "4c364670e89bdc58c740906ebeaa7de03ee83e87bee80cd67cb35ad359e3d767",
-      "generated_at": "2026-12-20T12:53:34+00:00",
-      "columns": ["is_repeat_customer", "gmv"],
+      "sql_sha256": "6f68c894477080dd5aae0b6b754a284a930d351b00659af66a66ba289a31b666",
+      "generated_at": "2026-12-20T17:18:25+00:00",
+      "columns": ["customer_type", "gmv"],
       "row_count": 2,
       "rows": [
-        [false, 12743904.32],
-        [true, 750496.42]
+        ["one_time_customer", 12743904.32],
+        ["repeat_customer", 750496.42]
       ]
     }
   }

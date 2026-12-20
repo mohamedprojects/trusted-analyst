@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "meta": {"load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
+  "meta": {"fingerprint": {"gmv_valid": 13494400.74, "max_order_date": "2018-10-17", "min_order_date": "2016-09-04", "orders_count": 99441}, "load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
   "fixtures": {
     "aggregation-003": {
-      "sql_sha256": "9fac877cd67c90f85cf06c9b7eeb61796a383f28be2dae4ae704f8f63432e0dc",
-      "generated_at": "2026-12-20T12:53:34+00:00",
-      "columns": ["gmv"],
+      "sql_sha256": "1e08c7715d8dd46464776c61aebc0ea9238ea3df41d3c548080b65c09e202059",
+      "generated_at": "2026-12-20T17:18:25+00:00",
+      "columns": ["p95_delivery_days"],
       "row_count": 1,
       "rows": [
-        [6108492.27]
+        [29.27]
       ]
     },
     "aggregation-008": {

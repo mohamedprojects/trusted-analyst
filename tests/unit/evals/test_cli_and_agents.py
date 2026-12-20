@@ -11,6 +11,7 @@ import pytest
 from evals import run as eval_run
 from evals.agents.http import HttpAgent
 from evals.agents.real import AgentUnavailableError, load_real_agent_factory
+from evals.dataset import select_suite
 from evals.llm import get_real_llm_client
 from evals.report import load_report
 from tests.unit.evals.conftest import make_answer
@@ -19,6 +20,13 @@ from trusted_analyst.contracts import AgentRunConfig, AskRequest, LLMProvider
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+@pytest.fixture(autouse=True)
+def _warehouse_matches_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests need no database: pretend the live warehouse equals the fixtures' one."""
+    stored = select_suite("full").fingerprints[0]
+    monkeypatch.setattr(eval_run, "live_fingerprint", lambda: stored)
 
 
 def run_cli(tmp_path: Path, *argv: str) -> int:
@@ -36,7 +44,10 @@ def test_refuse_all_on_smoke_scores_only_the_refusals(tmp_path: Path) -> None:
     assert rep["suite"] == "smoke"
     assert rep["aggregates"]["n"] == 20
     assert rep["aggregates"]["refusal"]["accuracy"] == 1.0
-    assert rep["aggregates"]["accuracy"] == 0.25  # 3 refuse + 2 decline of the 20 smoke questions
+    # 5 refusals/declines of the 20 smoke questions; the headline excludes the 2 ambiguous ones
+    assert rep["aggregates"]["accuracy_all"] == 0.25
+    assert rep["aggregates"]["accuracy"] == 5 / 18
+    assert rep["aggregates"]["n_headline"] == 18
     assert rep["agent_kind"] == "refuse-all"
     assert any("prove the harness" in n for n in rep["notes"])
     assert (tmp_path / (next(tmp_path.glob("eval_*.json")).stem + ".md")).exists()
@@ -125,7 +136,7 @@ def test_default_agent_is_the_real_one_and_fails_clearly_until_it_exists(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert run_cli(tmp_path, "--suite", "smoke") == 2
-    assert "trusted_analyst.agent exposes none of" in capsys.readouterr().err
+    assert "trusted_analyst.agent:create_agent" in capsys.readouterr().err
     with pytest.raises(AgentUnavailableError):
         load_real_agent_factory()
 
@@ -145,6 +156,64 @@ def test_faithfulness_is_unscored_and_says_so_without_a_real_llm(tmp_path: Path)
 
 def test_no_real_llm_client_with_the_fake_provider() -> None:
     assert get_real_llm_client(Settings(llm_provider=LLMProvider.FAKE)) is None
+
+
+def test_report_records_filters_scope_and_fingerprint(tmp_path: Path) -> None:
+    run_cli(tmp_path, "--suite", "smoke", "--agent", "stub", "--judge", "off", "--limit", "3")
+    rep = only_report(tmp_path)
+    assert rep["scope"]["filters"] == {"limit": 3}
+    assert rep["scope"]["n_run"] == 3
+    assert rep["scope"]["suite_size"] == 20
+    assert rep["fingerprint"]["status"] == "match"
+    assert rep["requested"]["provider"] is not None
+
+
+def test_a_different_warehouse_stops_the_run_with_exit_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = dict(select_suite("full").fingerprints[0] or {}, orders_count=1)
+    monkeypatch.setattr(eval_run, "live_fingerprint", lambda: other)
+    assert run_cli(tmp_path, "--suite", "smoke", "--agent", "stub", "--judge", "off") == 2
+    err = capsys.readouterr().err
+    assert "orders_count" in err
+    assert "differs" in err
+    assert not list(tmp_path.glob("eval_*.json"))
+
+
+def test_unreachable_warehouse_is_recorded_as_unverified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(eval_run, "live_fingerprint", lambda: None)
+    assert run_cli(tmp_path, "--suite", "smoke", "--agent", "stub", "--judge", "off") == 0
+    rep = only_report(tmp_path)
+    assert rep["fingerprint"]["status"] == "unverified"
+    assert any("NOT verified" in n for n in rep["notes"])
+
+
+def test_http_runs_warn_that_the_warehouse_cannot_be_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def boom() -> None:
+        raise AssertionError("an http run must not touch the warehouse")
+
+    monkeypatch.setattr(eval_run, "live_fingerprint", boom)
+    monkeypatch.setattr(
+        eval_run,
+        "HttpAgent",
+        lambda url: HttpAgent(url, transport=httpx.MockTransport(lambda r: httpx.Response(500))),
+    )
+    run_cli(tmp_path, "--suite", "smoke", "--target", "http", "--judge", "off", "--limit", "1")
+    assert "not verified" in capsys.readouterr().err.lower()
+    assert only_report(tmp_path)["fingerprint"]["status"] == "unverified"
+
+
+def test_fixtures_without_a_fingerprint_stop_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = select_suite("smoke")
+    real.fingerprints[:] = [None]
+    monkeypatch.setattr(eval_run, "select_suite", lambda suite: real)
+    assert run_cli(tmp_path, "--suite", "smoke", "--agent", "stub", "--judge", "off") == 2
 
 
 def test_missing_fixtures_stop_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

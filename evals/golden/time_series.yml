@@ -28,7 +28,7 @@
   notes: order_count, every status. Months with data are January to October 2018.
 
 - id: time_series-004
-  question: What was the GMV in each calendar year?
+  question: "What was the GMV in each calendar year? Give the year as a 4-digit number."
   category: time_series
   difficulty: 1
   expected_sql: |
@@ -53,9 +53,10 @@
   notes: order_count (all statuses). November 2017 is a clear winner, no tie.
 
 - id: time_series-006
-  question: By what fraction did monthly GMV change from October 2017 to November 2017? Give it as a decimal, where 0.1 means +10%.
+  question: "By what fraction did monthly GMV change from October 2017 to November 2017? Give it as a decimal, where 0.1 means +10%."
   category: time_series
   difficulty: 3
+  strict_scale: true
   expected_sql: |
     with m as (
       select date_trunc('month', order_date)::date as month, sum(price) as gmv
@@ -70,7 +71,8 @@
              6
            ) as gmv_growth
     from (select 1) x
-  notes: The question fixes the scale (decimal fraction), so percent-scaled answers are wrong here.
+  notes: >
+    The question fixes the scale (decimal fraction), so percent-scaled answers are wrong here.
 
 - id: time_series-007
   question: What was the average order value in each month of 2017?
@@ -112,7 +114,7 @@
   notes: new_customer_count counts all customers by first-order date, any status.
 
 - id: time_series-011
-  question: How many orders are placed on each day of the week?
+  question: "How many orders are placed on each day of the week? Use the English day names, Monday to Sunday."
   category: time_series
   difficulty: 2
   expected_sql: |
@@ -122,23 +124,25 @@
     join marts.dim_date d on d.date_day = o.order_date
     group by d.day_name, d.day_of_week
     order by d.day_of_week
-  notes: 7 rows, Monday to Sunday. Unordered comparison is fine because the weekday name is a key.
+  notes: >
+    7 rows, Monday to Sunday. Unordered comparison is fine because the weekday name is a key.
 
 - id: time_series-012
-  question: How does GMV on weekends compare with GMV on weekdays?
+  question: "How does GMV on weekends compare with GMV on weekdays? Label the groups weekend and weekday."
   category: time_series
   difficulty: 2
   expected_sql: |
-    select d.is_weekend,
+    select case when d.is_weekend then 'weekend' else 'weekday' end as day_type,
            round(sum(i.price), 2) as gmv
     from marts.fct_order_items i
     join marts.dim_date d on d.date_day = i.order_date
     where i.is_valid_order
-    group by d.is_weekend
-    order by d.is_weekend
+    group by 1
+    order by 1
+  notes: Two rows labelled by the question.
 
 - id: time_series-014
-  question: At what hour of the day are orders placed, and how many per hour?
+  question: "At what hour of the day are orders placed, and how many per hour? Give the hour as a number from 0 to 23."
   category: time_series
   difficulty: 2
   expected_sql: |
@@ -147,7 +151,7 @@
     from marts.fct_orders
     group by 1
     order by 1
-  notes: 24 rows; timestamps are in the warehouse's naive (local Brazil) time.
+  notes: "24 rows; timestamps are in the warehouse's naive (local Brazil) time."
 
 - id: time_series-015
   question: What was the cumulative GMV at the end of each month of 2017?
@@ -209,7 +213,7 @@
     order by 1
 
 - id: time_series-020
-  question: Compare GMV in the first half of 2017 with the first half of 2018.
+  question: Compare GMV in the first half of 2017 with the first half of 2018. Give the year as a 4-digit number.
   category: time_series
   difficulty: 2
   expected_sql: |
@@ -237,7 +241,7 @@
     limit 1
 
 - id: time_series-022
-  question: How many orders were placed each year?
+  question: "How many orders were placed each year? Give the year as a 4-digit number."
   category: time_series
   difficulty: 1
   expected_sql: |

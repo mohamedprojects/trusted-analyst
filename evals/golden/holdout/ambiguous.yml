@@ -1,20 +1,39 @@
 # HOLDOUT SPLIT: never tune prompts, retrieval, examples or code on these questions.
 # Run only with `python -m evals.run --suite holdout` at milestones.
 - id: ambiguous-003
-  question: What was our best month?
+  question: How much does the average seller sell?
   category: ambiguous
-  difficulty: 2
+  difficulty: 3
   expected_sql: |
-    select date_trunc('month', order_date)::date as month,
-           round(sum(price), 2) as gmv
-    from marts.fct_order_items
-    where is_valid_order
-    group by 1
-    order by sum(price) desc
-    limit 1
+    with per_seller as (
+      select seller_id,
+             sum(price) as gmv
+      from marts.fct_order_items
+      where is_valid_order
+      group by seller_id
+    )
+    select round(avg(gmv), 2) as gmv_per_seller
+    from per_seller
+  alternatives:
+    - sql: |
+        select round(
+                 (select sum(price) from marts.fct_order_items where is_valid_order)
+                 / (select count(*) from marts.dim_sellers), 2) as gmv_per_seller
+      notes: GMV per registered seller, including sellers with no valid sale
+    - sql: |
+        with per_seller as (
+          select seller_id,
+                 sum(price) as gmv
+          from marts.fct_order_items
+          where is_valid_order
+          group by seller_id
+        )
+        select round((percentile_cont(0.5) within group (order by gmv))::numeric, 2) as median_gmv_per_seller
+        from per_seller
+      notes: the typical (median) seller instead of the mean
   notes: >
-    "Best" is read as highest GMV, the headline business metric. By order count the answer is the
-    same month (November 2017), so either reading of the winner is safe, but the value returned is GMV.
+    Primary reading: mean GMV per seller that has at least one valid sale. Accepted alternatives:
+    GMV per registered seller, or the median active seller. The agent should state its definition.
 
 - id: ambiguous-008
   question: Which product category is the most popular?

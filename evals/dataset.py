@@ -321,6 +321,7 @@ def select_suite(suite: str) -> LoadedGolden:
             [i for i in golden.pending_ids if i in keep],
             [i for i in golden.stale_ids if i in keep],
             golden.fixture_meta,
+            golden.fingerprints,
         )
     if suite == "full":
         return load_golden("dev")

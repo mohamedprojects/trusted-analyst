@@ -1,23 +1,18 @@
 {
   "schema_version": 1,
-  "meta": {"load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
+  "meta": {"fingerprint": {"gmv_valid": 13494400.74, "max_order_date": "2018-10-17", "min_order_date": "2016-09-04", "orders_count": 99441}, "load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
   "fixtures": {
     "ranking-003": {
-      "sql_sha256": "ec1aa414a29e16f4678e553672060d58ab1138bd3e0a89e2460fe284f6c52b5b",
-      "generated_at": "2026-12-20T12:53:34+00:00",
-      "columns": ["seller_id", "gmv"],
-      "row_count": 10,
+      "sql_sha256": "c04c007c21b61203826b59471252d097ec33549c0cd682b9c2c71af01278d1a0",
+      "generated_at": "2026-12-20T17:18:25+00:00",
+      "columns": ["seller_id", "freight_ratio"],
+      "row_count": 5,
       "rows": [
-        ["4869f7a5dfa277a7dca6462dcf3b52b2", 229237.63],
-        ["53243585a1d6dc2643021fd1853d8905", 222776.05],
-        ["4a3ca9315b744ce9f8e9374361493884", 200326.12],
-        ["fa1c13f2614d7b5c4749cbc52fecda94", 192842.13],
-        ["7c67e1448b00f6e969d365cea6b010ab", 187923.89],
-        ["7e93a43ef30c4f03f38b393420bc753a", 172583.88],
-        ["da8622b14eb17ae2831f4ac5b9dab84a", 160236.57],
-        ["7a67c85e85bb2ce8582c35f2203ad736", 141715.54],
-        ["1025f0e2d44d7041d6cf58b6550e0bfa", 138968.55],
-        ["955fee9216a65b617aa5c0531780ce60", 135159.7]
+        ["20cb7c2fde3e5bf10f0bbe7394e1c6a9", 0.9263],
+        ["b76dba6c951ab00dc4edf0a1aa88037e", 0.896],
+        ["128639473a139ac0f3e5f5ade55873a5", 0.8217],
+        ["8b321bb669392f5163d04c59e235e066", 0.8073],
+        ["92eb0f42c21942b6552362b9b114707d", 0.755]
       ]
     },
     "ranking-008": {
@@ -47,16 +42,14 @@
       ]
     },
     "ranking-018": {
-      "sql_sha256": "07025bc6e86a8f6a4d921d036f68863cb67c902ca01420abf52cb9a840fb1279",
-      "generated_at": "2026-12-20T12:53:34+00:00",
-      "columns": ["seller_state", "sellers"],
-      "row_count": 5,
+      "sql_sha256": "a18826f8973cc7dc173fc6d8b3170069314a75433b7ca8b01a5bed078f8d80bf",
+      "generated_at": "2026-12-20T17:18:25+00:00",
+      "columns": ["installments", "payments"],
+      "row_count": 3,
       "rows": [
-        ["SP", 1849],
-        ["PR", 349],
-        ["MG", 244],
-        ["SC", 190],
-        ["RJ", 171]
+        [1, 25455],
+        [2, 12413],
+        [3, 10461]
       ]
     },
     "ranking-023": {

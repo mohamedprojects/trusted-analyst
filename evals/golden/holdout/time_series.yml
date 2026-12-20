@@ -1,16 +1,18 @@
 # HOLDOUT SPLIT: never tune prompts, retrieval, examples or code on these questions.
 # Run only with `python -m evals.run --suite holdout` at milestones.
 - id: time_series-003
-  question: Show GMV per quarter over the whole period.
+  question: How many distinct sellers made at least one valid sale in each month of 2017?
   category: time_series
   difficulty: 2
   expected_sql: |
-    select date_trunc('quarter', order_date)::date as quarter,
-           round(sum(price), 2) as gmv
+    select date_trunc('month', order_date)::date as month,
+           count(distinct seller_id) as active_sellers
     from marts.fct_order_items
     where is_valid_order
+      and extract(year from order_date) = 2017
     group by 1
     order by 1
+  notes: Sellers counted by the purchase month of the order.
 
 - id: time_series-008
   question: What was the on-time delivery rate in each quarter, by purchase date?
@@ -27,13 +29,14 @@
   notes: Quarters with no delivered order are omitted.
 
 - id: time_series-013
-  question: How many orders were placed on 2017-11-24, the Black Friday?
+  question: What was the total payment value on 2017-11-24, the Black Friday?
   category: time_series
-  difficulty: 1
+  difficulty: 2
   expected_sql: |
-    select count(*) as orders
-    from marts.fct_orders
+    select round(sum(payment_value), 2) as payment_value
+    from marts.fct_payments
     where order_date = date '2017-11-24'
+  notes: "Payment rows attributed to the order purchase date; every order status."
 
 - id: time_series-018
   question: What was the total payment value per month in 2018?

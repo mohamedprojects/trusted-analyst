@@ -34,6 +34,8 @@ def make_answer(
     tool_calls: tuple[ToolCall, ...] = (),
     query_path: QueryPath | None = None,
     assumptions: tuple[str, ...] = (),
+    provider: LLMProvider = LLMProvider.FAKE,
+    model: str = "test",
 ) -> AgentAnswer:
     return AgentAnswer(
         question="q",
@@ -48,9 +50,9 @@ def make_answer(
         confidence=Confidence(level=ConfidenceLevel.HIGH, reason="test"),
         assumptions=assumptions,
         tool_calls=tool_calls,
-        model="test",
+        model=model,
         prompt_version="v0",
-        usage=LLMUsage(provider=LLMProvider.FAKE, model="test", cost_usd=cost),
+        usage=LLMUsage(provider=provider, model=model, cost_usd=cost),
         cost_usd=cost,
         latency_ms=1.0,
         created_at=datetime.now(UTC),
@@ -66,7 +68,9 @@ def make_question(
     columns: tuple[str, ...] = ("x",),
     rows: tuple[tuple[Any, ...], ...] = ((1,),),
     order_sensitive: bool = False,
-    tolerance: float = 0.01,
+    tolerance: float = 0.001,
+    strict_scale: bool = False,
+    alternatives: tuple[tuple[tuple[str, ...], tuple[tuple[Any, ...], ...]], ...] = (),
     category: EvalCategory = EvalCategory.AGGREGATION,
     difficulty: int = 1,
     ready: bool = True,
@@ -76,6 +80,15 @@ def make_question(
         if ready and sql
         else (ExpectedResult(status="pending") if sql else None)
     )
+    alts = [
+        {
+            "sql": f"select {i} from marts.fct_orders",  # noqa: S608
+            "expected_result": ExpectedResult(
+                status="ready", columns=cols, rows=rws, generated_at=datetime.now(UTC)
+            ),
+        }
+        for i, (cols, rws) in enumerate(alternatives)
+    ]
     return EvalQuestion.model_validate(
         {
             "id": qid,
@@ -87,5 +100,7 @@ def make_question(
             "expected_result": result if behavior is ExpectedBehavior.ANSWER else None,
             "order_sensitive": order_sensitive,
             "numeric_tolerance": tolerance,
+            "strict_scale": strict_scale,
+            "alternatives": alts if behavior is ExpectedBehavior.ANSWER else [],
         }
     )

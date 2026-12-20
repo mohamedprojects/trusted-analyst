@@ -49,7 +49,7 @@
   notes: Distinct (order, seller_state) pairs avoid weighting orders by their number of items.
 
 - id: join_heavy-005
-  question: How much GMV comes from each main payment type?
+  question: "How much GMV comes from each main payment type? Leave out orders that have no payment row."
   category: join_heavy
   difficulty: 2
   expected_sql: |
@@ -58,14 +58,15 @@
     from marts.fct_order_items i
     join marts.fct_orders o on o.order_id = i.order_id
     where i.is_valid_order
+      and o.primary_payment_type is not null
     group by 1
     order by 1
   notes: >
     Payment type of an order = its primary (largest) payment type, as the semantic layer does.
-    Orders with no payment row have a null type and form their own group.
+    Orders with no payment row (null type) are excluded, and the question says so.
 
 - id: join_heavy-006
-  question: What is the average review score for each order's main payment type?
+  question: "What is the average review score for each order's main payment type? Leave out orders that have no payment row."
   category: join_heavy
   difficulty: 2
   expected_sql: |
@@ -73,8 +74,10 @@
            round(avg(r.review_score), 4) as average_review_score
     from marts.fct_reviews r
     join marts.fct_orders o on o.order_id = r.order_id
+    where o.primary_payment_type is not null
     group by 1
     order by 1
+  notes: Orders with no payment row are excluded, and the question says so.
 
 - id: join_heavy-007
   question: Which 10 product categories are sold by the most different sellers on valid orders?
@@ -107,7 +110,7 @@
   notes: Unit of analysis is the order line, fraction 0..1.
 
 - id: join_heavy-010
-  question: For each year, which product category had the highest GMV?
+  question: "For each year, which product category had the highest GMV? Give the year as a 4-digit number."
   category: join_heavy
   difficulty: 3
   expected_sql: |
@@ -148,18 +151,18 @@
     limit 5
 
 - id: join_heavy-012
-  question: How does the average review score compare between orders delivered late and orders delivered on time?
+  question: "How does the average review score compare between orders delivered late and orders delivered on time? Label the groups on_time and late."
   category: join_heavy
   difficulty: 2
   expected_sql: |
-    select o.is_delivered_on_time,
+    select case when o.is_delivered_on_time then 'on_time' else 'late' end as delivery,
            round(avg(r.review_score), 4) as average_review_score
     from marts.fct_reviews r
     join marts.fct_orders o on o.order_id = r.order_id
     where o.is_delivered
-    group by o.is_delivered_on_time
-    order by o.is_delivered_on_time
-  notes: Two rows (false = late, true = on time).
+    group by 1
+    order by 1
+  notes: Two rows labelled on_time and late (the question dictates the labels).
 
 - id: join_heavy-014
   question: How many distinct product categories does an average valid order contain?
@@ -277,7 +280,7 @@
   notes: Customers are counted among those with valid items in that state.
 
 - id: join_heavy-024
-  question: Which 5 product categories have the heaviest products on average among items sold on valid orders?
+  question: "Among product categories with at least 50 items sold on valid orders, which 5 have the heaviest products on average?"
   category: join_heavy
   difficulty: 2
   order_sensitive: true
@@ -291,7 +294,7 @@
     having count(*) >= 50
     order by avg_weight_g desc
     limit 5
-  notes: Averaged per sold item, categories with at least 50 items sold (stated here as the data-quality floor, not in the question).
+  notes: "Averaged per sold item; the 50-item floor is stated in the question."
 
 - id: join_heavy-025
   question: How many valid orders contain items from more than one seller?
