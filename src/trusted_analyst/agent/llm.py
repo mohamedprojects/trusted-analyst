@@ -1,0 +1,696 @@
+"""The single place where TrustedAnalyst talks to an LLM.
+
+`create_llm_client(settings)` (pinned as `contracts.LLM_CLIENT_FACTORY`) returns a client for
+`settings.llm_provider`:
+
+* `anthropic`     Anthropic Messages API with tool use (the only backend whose numbers are
+                  reported). Retries with exponential backoff (tenacity; the SDK's own retries
+                  are off so there is one policy), timeout from settings, prompt caching on the
+                  stable tools + system prefix, token and USD accounting per call.
+* `openai_compat` OpenRouter / Groq / Ollama through the `openai` SDK. Messages, tool definitions
+                  and tool calls are translated between the Anthropic shape used everywhere in
+                  the agent and Chat Completions. Cost is 0 unless the model is in the price table.
+* `fake`          Offline and deterministic (`agent/llm_fake.py`): replays recorded responses,
+                  falls back to a scripted policy. No SDK, no network.
+
+Every client implements `contracts.LLMClient.complete` (plain completion, e.g. the eval judge)
+plus `chat()` for the agent's tool-use loop. Each call opens one `SpanKind.LLM` span on the
+tracer it is given (a `NoOpTracer` by default) and reports `LLMUsage` on it.
+
+Model choice: `role` picks `settings.llm_model_default / fast / judge` unless `model` overrides
+it. No model id is hard-coded outside `config.py` except in the price table below.
+
+Sampling: current Claude models reject `temperature` (400 on API version 2026-10-21), so the
+Anthropic backend ignores the `temperature` argument; depth is controlled with
+`output_config.effort` per role instead. Refusals (`stop_reason == "refusal"`) are returned to
+the caller, which records them; no server-side model fallback is configured, so a reported
+accuracy always belongs to the model that was asked.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict
+from tenacity import (
+    Retrying,
+    retry_if_exception,
+    stop_after_attempt,
+    wait_exponential_jitter,
+)
+
+from trusted_analyst.contracts import (
+    LLMClient,
+    LLMProvider,
+    LLMResponse,
+    LLMUsage,
+    ModelRole,
+    NoOpTracer,
+    SpanKind,
+    Tracer,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+
+    from tenacity.wait import wait_base
+
+    from trusted_analyst.config import Settings
+
+logger = logging.getLogger(__name__)
+
+
+# =============================================================================
+# Price table (approximate, USD per million tokens)
+# =============================================================================
+
+
+@dataclass(frozen=True)
+class ModelPrice:
+    input: float
+    output: float
+    cache_read: float
+    cache_write: float  # 5-minute cache writes (1.25x input)
+    # long-context tier: when the whole prompt exceeds `long_context_threshold` tokens
+    long_context_threshold: int | None = None
+    long_input: float | None = None
+    long_output: float | None = None
+
+
+# Approximate first-party Anthropic list prices (cached 2026-11). Keep in sync with
+# https://platform.claude.com/docs pricing when reporting numbers; cost is an estimate, the
+# Console bill is the truth. Cache reads for Haiku 5.5 are assumed at 0.1x input.
+PRICES_PER_MTOK: Final[Mapping[str, ModelPrice]] = {
+    "claude-opus-5-5": ModelPrice(4.00, 20.00, 0.20, 5.00),
+    "claude-opus-5": ModelPrice(5.00, 25.00, 0.50, 6.25),
+    "claude-opus-4-8": ModelPrice(5.00, 25.00, 0.50, 6.25),
+    "claude-opus-4-7": ModelPrice(5.00, 25.00, 0.50, 6.25),
+    "claude-opus-4-6": ModelPrice(5.00, 25.00, 0.50, 6.25),
+    "claude-sonnet-5-5": ModelPrice(2.00, 10.00, 0.10, 2.50),
+    "claude-sonnet-5": ModelPrice(2.00, 10.00, 0.20, 2.50),
+    "claude-sonnet-4-6": ModelPrice(3.00, 15.00, 0.30, 3.75),
+    "claude-haiku-5-5": ModelPrice(0.10, 0.50, 0.01, 0.125, 100_000, 0.50, 2.50),
+    "claude-haiku-4-5": ModelPrice(1.00, 5.00, 0.10, 1.25),
+}
+
+# Models that accept `output_config.effort` (Claude 4.6+ generation).
+_EFFORT_MODEL_PREFIXES: Final = (
+    "claude-opus-5",
+    "claude-sonnet-5",
+    "claude-haiku-5",
+    "claude-fable-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6",
+    "claude-sonnet-4-6",
+)
+ROLE_EFFORT: Final[Mapping[ModelRole, str]] = {
+    ModelRole.FAST: "low",
+    ModelRole.DEFAULT: "medium",
+    ModelRole.JUDGE: "medium",
+}
+
+
+def price_for(model: str) -> ModelPrice | None:
+    """Exact id, else the longest table key the id starts with (dated / suffixed variants)."""
+    key = model.lower().removeprefix("anthropic/").removeprefix("anthropic.")
+    if key in PRICES_PER_MTOK:
+        return PRICES_PER_MTOK[key]
+    matches = [k for k in PRICES_PER_MTOK if key.startswith(k)]
+    return PRICES_PER_MTOK[max(matches, key=len)] if matches else None
+
+
+def estimate_cost_usd(
+    model: str,
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    cache_read_tokens: int = 0,
+    cache_write_tokens: int = 0,
+) -> float:
+    """USD for one call. `input_tokens` excludes cache reads/writes (Anthropic usage semantics)."""
+    price = price_for(model)
+    if price is None:
+        return 0.0
+    prompt_total = input_tokens + cache_read_tokens + cache_write_tokens
+    p_in, p_out = price.input, price.output
+    if (
+        price.long_context_threshold is not None
+        and prompt_total > price.long_context_threshold
+        and price.long_input is not None
+        and price.long_output is not None
+    ):
+        p_in, p_out = price.long_input, price.long_output
+    cost = (
+        input_tokens * p_in
+        + output_tokens * p_out
+        + cache_read_tokens * price.cache_read
+        + cache_write_tokens * price.cache_write
+    )
+    return round(cost / 1_000_000, 8)
+
+
+def supports_effort(model: str) -> bool:
+    return model.lower().startswith(_EFFORT_MODEL_PREFIXES)
+
+
+# =============================================================================
+# Shared types
+# =============================================================================
+
+
+class ChatResponse(BaseModel):
+    """One assistant turn in Anthropic shape: content blocks are plain dicts."""
+
+    model_config = ConfigDict(frozen=True)
+
+    content: list[dict[str, Any]]
+    stop_reason: str | None
+    usage: LLMUsage
+    model: str
+
+    @property
+    def text(self) -> str:
+        return "".join(
+            str(b.get("text", "")) for b in self.content if b.get("type") == "text"
+        ).strip()
+
+    @property
+    def tool_uses(self) -> list[dict[str, Any]]:
+        return [b for b in self.content if b.get("type") == "tool_use"]
+
+
+class LLMProviderError(RuntimeError):
+    """The provider failed after retries (or the request was invalid)."""
+
+
+@runtime_checkable
+class ToolLLMClient(LLMClient, Protocol):
+    """`LLMClient` plus the tool-use turn the agent loop needs."""
+
+    @property
+    def provider(self) -> LLMProvider: ...
+
+    def model_for(self, role: ModelRole, model: str | None = None) -> str: ...
+
+    def chat(
+        self,
+        *,
+        role: ModelRole,
+        system: str,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]] = (),
+        max_tokens: int = 4096,
+        model: str | None = None,
+        tracer: Tracer | None = None,
+        name: str | None = None,
+    ) -> ChatResponse: ...
+
+
+@dataclass(frozen=True)
+class RawTurn:
+    """What a backend returns before accounting: Anthropic-shaped blocks + raw token counts."""
+
+    content: list[dict[str, Any]]
+    stop_reason: str | None
+    model: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+
+
+def _summarise_for_trace(messages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    last = messages[-1] if messages else {}
+    content = last.get("content")
+    if isinstance(content, list):
+        preview: Any = [
+            {k: (str(v)[:1500] if k in ("text", "content") else v) for k, v in b.items()}
+            for b in content
+            if isinstance(b, dict)
+        ]
+    else:
+        preview = str(content)[:1500]
+    return {"n_messages": len(messages), "last_message": preview}
+
+
+class BaseLLMClient:
+    """Model routing, tracing and accounting shared by every backend."""
+
+    provider_kind: ClassVar[LLMProvider]
+
+    def __init__(self, settings: Settings, *, tracer: Tracer | None = None) -> None:
+        self.settings = settings
+        self._default_tracer: Tracer = tracer or NoOpTracer()
+
+    @property
+    def provider(self) -> LLMProvider:
+        return self.provider_kind
+
+    def model_for(self, role: ModelRole, model: str | None = None) -> str:
+        if model:
+            return model
+        return {
+            ModelRole.DEFAULT: self.settings.llm_model_default,
+            ModelRole.FAST: self.settings.llm_model_fast,
+            ModelRole.JUDGE: self.settings.llm_model_judge,
+        }[role]
+
+    # -- backend hook --------------------------------------------------------
+    def _turn(
+        self,
+        *,
+        role: ModelRole,
+        model: str,
+        system: str,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]],
+        max_tokens: int,
+    ) -> RawTurn:
+        raise NotImplementedError
+
+    def _cost(self, turn: RawTurn) -> float:
+        return estimate_cost_usd(
+            turn.model,
+            input_tokens=turn.input_tokens,
+            output_tokens=turn.output_tokens,
+            cache_read_tokens=turn.cache_read_tokens,
+            cache_write_tokens=turn.cache_write_tokens,
+        )
+
+    # -- public API ------------------------------------------------------------
+    def chat(
+        self,
+        *,
+        role: ModelRole,
+        system: str,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]] = (),
+        max_tokens: int = 4096,
+        model: str | None = None,
+        tracer: Tracer | None = None,
+        name: str | None = None,
+    ) -> ChatResponse:
+        model_id = self.model_for(role, model)
+        tr = tracer or self._default_tracer
+        with tr.span(
+            name or f"llm.{role.value}",
+            kind=SpanKind.LLM,
+            input=_summarise_for_trace(messages),
+            metadata={
+                "provider": self.provider.value,
+                "model": model_id,
+                "role": role.value,
+                "tools": [str(t.get("name")) for t in tools],
+                "max_tokens": max_tokens,
+            },
+        ) as span:
+            start = time.perf_counter()
+            try:
+                turn = self._turn(
+                    role=role,
+                    model=model_id,
+                    system=system,
+                    messages=messages,
+                    tools=tools,
+                    max_tokens=max_tokens,
+                )
+            except Exception as exc:
+                span.update(error=f"{type(exc).__name__}: {str(exc)[:300]}")
+                if isinstance(exc, LLMProviderError):
+                    raise
+                raise LLMProviderError(f"{type(exc).__name__}: {str(exc)[:300]}") from exc
+            usage = LLMUsage(
+                provider=self.provider,
+                model=turn.model,
+                input_tokens=turn.input_tokens,
+                output_tokens=turn.output_tokens,
+                cache_read_tokens=turn.cache_read_tokens,
+                cache_write_tokens=turn.cache_write_tokens,
+                cost_usd=self._cost(turn),
+                latency_ms=(time.perf_counter() - start) * 1000,
+            )
+            response = ChatResponse(
+                content=turn.content, stop_reason=turn.stop_reason, usage=usage, model=turn.model
+            )
+            span.update(
+                output={
+                    "stop_reason": response.stop_reason,
+                    "text": response.text[:2000],
+                    "tool_calls": [
+                        {"name": b.get("name"), "input": b.get("input")} for b in response.tool_uses
+                    ],
+                },
+                usage=usage,
+            )
+            return response
+
+    def complete(
+        self,
+        *,
+        role: ModelRole,
+        system: str,
+        messages: Sequence[Mapping[str, Any]],
+        max_tokens: int = 1024,
+        temperature: float = 0.0,
+        model: str | None = None,
+    ) -> LLMResponse:
+        """Plain completion (no tools). `temperature` is ignored where the model rejects it."""
+        response = self.chat(
+            role=role, system=system, messages=messages, max_tokens=max_tokens, model=model
+        )
+        return LLMResponse(
+            text=response.text, usage=response.usage, stop_reason=response.stop_reason
+        )
+
+
+def _retrying(
+    max_retries: int, is_retryable: Callable[[BaseException], bool], wait: wait_base
+) -> Retrying:
+    return Retrying(
+        stop=stop_after_attempt(max_retries + 1),
+        wait=wait,
+        retry=retry_if_exception(is_retryable),
+        reraise=True,
+    )
+
+
+_RETRY_STATUS: Final = frozenset({408, 409, 429, 500, 502, 503, 504, 529})
+
+
+# =============================================================================
+# Anthropic
+# =============================================================================
+
+
+def anthropic_is_retryable(exc: BaseException) -> bool:
+    import anthropic
+
+    if isinstance(exc, anthropic.APIConnectionError):  # includes APITimeoutError
+        return True
+    if isinstance(exc, anthropic.APIStatusError):
+        return exc.status_code in _RETRY_STATUS
+    return False
+
+
+class AnthropicLLMClient(BaseLLMClient):
+    provider_kind = LLMProvider.ANTHROPIC
+    retry_wait: ClassVar[wait_base] = wait_exponential_jitter(initial=1, max=20)
+
+    def __init__(
+        self, settings: Settings, *, tracer: Tracer | None = None, client: Any = None
+    ) -> None:
+        super().__init__(settings, tracer=tracer)
+        if client is None:
+            import anthropic
+
+            key = settings.anthropic_api_key
+            client = anthropic.Anthropic(
+                api_key=key.get_secret_value() if key is not None else None,
+                timeout=settings.llm_timeout_s,
+                max_retries=0,  # tenacity owns retries
+            )
+        self._client = client
+
+    def _turn(
+        self,
+        *,
+        role: ModelRole,
+        model: str,
+        system: str,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]],
+        max_tokens: int,
+    ) -> RawTurn:
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": [dict(m) for m in messages],
+        }
+        if tools:
+            kwargs["tools"] = [dict(t) for t in tools]
+            kwargs["cache_control"] = {"type": "ephemeral"}  # tools + system are stable
+        if supports_effort(model):
+            kwargs["output_config"] = {"effort": ROLE_EFFORT[role]}
+        retrying = _retrying(self.settings.llm_max_retries, anthropic_is_retryable, self.retry_wait)
+        try:
+            response = retrying(self._client.messages.create, **kwargs)
+        except Exception as exc:
+            raise LLMProviderError(_describe_error(exc)) from exc
+        usage = response.usage
+        return RawTurn(
+            content=[_block_to_dict(b) for b in response.content],
+            stop_reason=response.stop_reason,
+            model=str(getattr(response, "model", None) or model),
+            input_tokens=int(usage.input_tokens or 0),
+            output_tokens=int(usage.output_tokens or 0),
+            cache_read_tokens=int(getattr(usage, "cache_read_input_tokens", 0) or 0),
+            cache_write_tokens=int(getattr(usage, "cache_creation_input_tokens", 0) or 0),
+        )
+
+
+def _block_to_dict(block: Any) -> dict[str, Any]:
+    if isinstance(block, dict):
+        return block
+    to_dict = getattr(block, "to_dict", None)
+    if callable(to_dict):
+        return dict(to_dict())
+    return dict(block.model_dump(exclude_none=True))  # pragma: no cover - older SDKs
+
+
+def _describe_error(exc: BaseException) -> str:
+    status = getattr(exc, "status_code", None)
+    label = f"{type(exc).__name__}" + (f" (HTTP {status})" if status else "")
+    message = getattr(exc, "message", None) or str(exc)
+    return f"{label}: {str(message)[:300]}"
+
+
+# =============================================================================
+# OpenAI-compatible (Chat Completions) translation
+# =============================================================================
+
+_FINISH_TO_STOP: Final = {
+    "stop": "end_turn",
+    "tool_calls": "tool_use",
+    "function_call": "tool_use",
+    "length": "max_tokens",
+    "content_filter": "refusal",
+}
+
+
+def _text_of(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            str(b.get("text", "")) if isinstance(b, dict) and b.get("type") == "text" else ""
+            for b in content
+        )
+    return "" if content is None else str(content)
+
+
+def to_openai_messages(system: str, messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Anthropic-shaped history -> Chat Completions messages (thinking blocks are dropped)."""
+    out: list[dict[str, Any]] = [{"role": "system", "content": system}] if system else []
+    for msg in messages:
+        role = msg.get("role")
+        content = msg.get("content")
+        if role == "assistant":
+            blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
+            text = "".join(str(b.get("text", "")) for b in blocks if b.get("type") == "text")
+            calls = [
+                {
+                    "id": str(b["id"]),
+                    "type": "function",
+                    "function": {
+                        "name": str(b["name"]),
+                        "arguments": json.dumps(b.get("input") or {}, default=str),
+                    },
+                }
+                for b in blocks
+                if b.get("type") == "tool_use"
+            ]
+            entry: dict[str, Any] = {"role": "assistant", "content": text or None}
+            if calls:
+                entry["tool_calls"] = calls
+            out.append(entry)
+            continue
+        if isinstance(content, list):
+            texts: list[str] = []
+            for b in content:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "tool_result":
+                    body = _text_of(b.get("content"))
+                    if b.get("is_error"):
+                        body = f"ERROR: {body}"
+                    out.append(
+                        {"role": "tool", "tool_call_id": str(b.get("tool_use_id")), "content": body}
+                    )
+                elif b.get("type") == "text":
+                    texts.append(str(b.get("text", "")))
+            if texts:
+                out.append({"role": "user", "content": "\n".join(texts)})
+        else:
+            out.append({"role": "user", "content": _text_of(content)})
+    return out
+
+
+def to_openai_tools(tools: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": str(t["name"]),
+                "description": str(t.get("description", "")),
+                "parameters": t.get("input_schema") or {"type": "object", "properties": {}},
+            },
+        }
+        for t in tools
+    ]
+
+
+def from_openai_message(message: Any) -> list[dict[str, Any]]:
+    """Chat Completions assistant message -> Anthropic content blocks."""
+    blocks: list[dict[str, Any]] = []
+    text = getattr(message, "content", None)
+    if text:
+        blocks.append({"type": "text", "text": str(text)})
+    for i, call in enumerate(getattr(message, "tool_calls", None) or []):
+        fn = getattr(call, "function", None)
+        raw_args = getattr(fn, "arguments", None) or "{}"
+        try:
+            args = json.loads(raw_args)
+            if not isinstance(args, dict):
+                args = {"value": args}
+        except (TypeError, json.JSONDecodeError):
+            args = {"_invalid_json": str(raw_args)[:2000]}
+        blocks.append(
+            {
+                "type": "tool_use",
+                "id": str(getattr(call, "id", None) or f"call_{i}"),
+                "name": str(getattr(fn, "name", "")),
+                "input": args,
+            }
+        )
+    return blocks
+
+
+def openai_is_retryable(exc: BaseException) -> bool:
+    import openai
+
+    if isinstance(exc, openai.APIConnectionError):  # includes APITimeoutError
+        return True
+    if isinstance(exc, openai.APIStatusError):
+        return exc.status_code in _RETRY_STATUS
+    return False
+
+
+class OpenAICompatLLMClient(BaseLLMClient):
+    provider_kind = LLMProvider.OPENAI_COMPAT
+    retry_wait: ClassVar[wait_base] = wait_exponential_jitter(initial=1, max=20)
+
+    def __init__(
+        self, settings: Settings, *, tracer: Tracer | None = None, client: Any = None
+    ) -> None:
+        super().__init__(settings, tracer=tracer)
+        if client is None:
+            import openai
+
+            key = settings.openai_compat_api_key
+            client = openai.OpenAI(
+                base_url=settings.openai_compat_base_url,
+                api_key=key.get_secret_value() if key is not None else "not-needed",
+                timeout=settings.llm_timeout_s,
+                max_retries=0,
+            )
+        self._client = client
+
+    def _turn(
+        self,
+        *,
+        role: ModelRole,
+        model: str,
+        system: str,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]],
+        max_tokens: int,
+    ) -> RawTurn:
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "messages": to_openai_messages(system, messages),
+            "temperature": 0.0,
+        }
+        if tools:
+            kwargs["tools"] = to_openai_tools(tools)
+            kwargs["tool_choice"] = "auto"
+        retrying = _retrying(self.settings.llm_max_retries, openai_is_retryable, self.retry_wait)
+        try:
+            response = retrying(self._client.chat.completions.create, **kwargs)
+        except Exception as exc:
+            raise LLMProviderError(_describe_error(exc)) from exc
+        if not getattr(response, "choices", None):
+            raise LLMProviderError("openai_compat: response has no choices")
+        choice = response.choices[0]
+        usage = getattr(response, "usage", None)
+        return RawTurn(
+            content=from_openai_message(choice.message),
+            stop_reason=_FINISH_TO_STOP.get(str(choice.finish_reason), str(choice.finish_reason)),
+            model=str(getattr(response, "model", None) or model),
+            input_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
+            output_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
+        )
+
+
+# =============================================================================
+# Factory
+# =============================================================================
+
+
+def build_llm_client(
+    settings: Settings, provider: LLMProvider | None = None, *, tracer: Tracer | None = None
+) -> ToolLLMClient:
+    """A fresh client for `provider` (default `settings.llm_provider`)."""
+    kind = provider or settings.llm_provider
+    if kind is LLMProvider.ANTHROPIC:
+        return AnthropicLLMClient(settings, tracer=tracer)
+    if kind is LLMProvider.OPENAI_COMPAT:
+        return OpenAICompatLLMClient(settings, tracer=tracer)
+    from trusted_analyst.agent.llm_fake import FakeLLMClient
+
+    return FakeLLMClient(settings, tracer=tracer)
+
+
+def create_llm_client(settings: Settings) -> ToolLLMClient:
+    """Pinned entry point (`contracts.LLM_CLIENT_FACTORY`): the client for settings.llm_provider.
+
+    The returned client is thread-safe; callers keep it for as long as they need it.
+    """
+    return build_llm_client(settings)
+
+
+__all__ = [
+    "PRICES_PER_MTOK",
+    "AnthropicLLMClient",
+    "BaseLLMClient",
+    "ChatResponse",
+    "LLMProviderError",
+    "ModelPrice",
+    "OpenAICompatLLMClient",
+    "RawTurn",
+    "ToolLLMClient",
+    "build_llm_client",
+    "create_llm_client",
+    "estimate_cost_usd",
+    "from_openai_message",
+    "price_for",
+    "supports_effort",
+    "to_openai_messages",
+    "to_openai_tools",
+]
