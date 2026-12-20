@@ -45,12 +45,15 @@ class ReportMeta:
 
 
 def golden_set_sha(questions: Sequence[EvalQuestion]) -> str:
-    """Fingerprint of (id, question text, expected_sql, behavior): comparable runs share it."""
+    """Fingerprint of ids, question text, expected SQL (and alternatives), behaviour and scoring
+    options: comparable runs share it."""
     h = hashlib.sha256()
     for q in sorted(questions, key=lambda x: x.id):
+        alts = "|".join(sql_fingerprint(a.sql) for a in q.alternatives)
         h.update(
             f"{q.id}|{q.question}|{sql_fingerprint(q.expected_sql or '')}|"
-            f"{q.expected_behavior.value}\n".encode()
+            f"{q.expected_behavior.value}|{q.order_sensitive}|{q.numeric_tolerance}|"
+            f"{q.strict_scale}|{alts}\n".encode()
         )
     return h.hexdigest()
 

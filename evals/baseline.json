@@ -1,14 +1,15 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "status": "placeholder",
   "suite": "smoke",
-  "metric": "accuracy",
+  "metric": "accuracy (headline, ambiguous category excluded)",
   "accuracy": null,
   "n": 20,
   "golden_sha256": null,
   "agent_kind": null,
   "provider": null,
   "model": null,
+  "per_question": {},
   "recorded_at": null,
   "report": null,
   "note": "PLACEHOLDER. No real-agent smoke run exists yet (no agent, no API key). A baseline from the oracle agent would be 100% and meaningless as a regression guard, so none is recorded. While this is a placeholder `python -m evals.regression` passes with a notice. Record one with: uv run python -m evals.regression --report reports/eval_<ts>.json --update-baseline (real agent, provider anthropic, suite smoke)."

@@ -2,7 +2,12 @@
 
     uv run python -m evals.charts --experiment all --reports reports/a.json reports/b.json ...
 
-Experiments (a report is assigned to a variant by its config; the newest report wins per variant):
+Experiments (a report is assigned to a variant by its config; the newest report wins per variant).
+Every compared set of reports must differ ONLY in the switch under test: same effective provider
+and model (taken from the answers), suite, golden-set hash, prompt version and the other two
+switches. Reports that are not publishable (`evals.report.publish_blockers`: test agents,
+non-anthropic, partial, fake judge, fingerprint mismatch) are excluded. When no such pair exists
+a `NotEnoughReportsError` says what is missing; nothing is ever drawn from mismatched runs.
 
 1. semantic  : raw-schema text-to-SQL vs semantic layer      (config.use_semantic_layer)
 2. models    : Haiku vs Sonnet vs Opus                       (effective model)
@@ -27,7 +32,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from evals import REPORTS_DIR
-from evals.report import load_report
+from evals.report import load_report, publish_blockers
 from trusted_analyst.contracts import EvalCategory
 
 if TYPE_CHECKING:
@@ -43,13 +48,51 @@ class NotEnoughReportsError(ValueError):
     """The reports do not contain two variants of the experiment's switch."""
 
 
-def _newest(
-    reports: Sequence[dict[str, Any]], key: Callable[[dict[str, Any]], str]
+_SWITCHES: dict[str, Callable[[dict[str, Any]], bool]] = {
+    "semantic": lambda r: r["config"]["use_semantic_layer"],
+    "retries": lambda r: r["config"]["enable_retries"],
+    "guardrails": lambda r: r["config"]["enable_guardrails"],
+}
+
+
+def _context_key(report: dict[str, Any], vary: str) -> tuple[tuple[str, Any], ...]:
+    """Everything that must be equal between compared runs, except the switch `vary`."""
+    parts: dict[str, Any] = {
+        "provider": report["effective"]["provider"],
+        "model": report["effective"]["model"],
+        "suite": report["suite"],
+        "golden": report["golden"]["sha256"],
+        "prompt_version": report["config"]["prompt_version"],
+        **{name: fn(report) for name, fn in _SWITCHES.items()},
+    }
+    parts.pop("model" if vary == "models" else vary)
+    return tuple(sorted(parts.items()))
+
+
+def _comparable(
+    reports: Sequence[dict[str, Any]],
+    vary: str,
+    variant: Callable[[dict[str, Any]], str],
+    needed: Sequence[str] | None,
+    *,
+    allow_test_agents: bool,
 ) -> dict[str, dict[str, Any]]:
-    out: dict[str, dict[str, Any]] = {}
-    for r in sorted(reports, key=lambda r: r["created_at"]):
-        out[key(r)] = r
-    return out
+    """The newest report per variant within ONE group that differs only in `vary`.
+
+    `needed` lists the variants that must all be present (None: at least two distinct variants).
+    """
+    usable = [r for r in reports if allow_test_agents or not publish_blockers(r)]
+    groups: dict[tuple[tuple[str, Any], ...], dict[str, dict[str, Any]]] = {}
+    for r in sorted(usable, key=lambda r: r["created_at"]):
+        groups.setdefault(_context_key(r, vary), {})[variant(r)] = r
+    ok = [g for g in groups.values() if (all(n in g for n in needed) if needed else len(g) >= 2)]
+    if not ok:
+        raise NotEnoughReportsError(
+            f"no set of publishable runs differs only in '{vary}' "
+            f"({len(usable)} of {len(reports)} reports usable; compared runs must share provider, "
+            "model, suite, golden set, prompt version and the other switches)"
+        )
+    return max(ok, key=lambda g: (len(g), max(r["created_at"] for r in g.values())))
 
 
 def _subtitle(reports: Sequence[dict[str, Any]]) -> str:
@@ -115,42 +158,53 @@ def _grouped_by_category(
     return _save(fig, out)
 
 
-def chart_semantic_layer(reports: Sequence[dict[str, Any]], out: Path) -> Path:
+def chart_semantic_layer(
+    reports: Sequence[dict[str, Any]], out: Path, *, allow_test_agents: bool = False
+) -> Path:
     """Experiment 1: accuracy overall and by category, semantic layer vs raw schema."""
-    v = _newest(
-        reports, lambda r: "semantic layer" if r["config"]["use_semantic_layer"] else "raw schema"
+    v = _comparable(
+        reports,
+        "semantic",
+        lambda r: "semantic layer" if r["config"]["use_semantic_layer"] else "raw schema",
+        ["raw schema", "semantic layer"],
+        allow_test_agents=allow_test_agents,
     )
-    if len(v) < 2:
-        raise NotEnoughReportsError(
-            "experiment 1 needs one run with and one without the semantic layer"
-        )
     ordered = {k: v[k] for k in ("raw schema", "semantic layer")}
     return _grouped_by_category(
-        ordered, out, "Experiment 1: raw schema vs semantic layer", _subtitle(reports)
+        ordered, out, "Experiment 1: raw schema vs semantic layer", _subtitle(list(v.values()))
     )
 
 
-def chart_retries(reports: Sequence[dict[str, Any]], out: Path) -> Path:
+def chart_retries(
+    reports: Sequence[dict[str, Any]], out: Path, *, allow_test_agents: bool = False
+) -> Path:
     """Experiment 3: accuracy with vs without self-repair retries."""
-    v = _newest(
-        reports, lambda r: "with retries" if r["config"]["enable_retries"] else "no retries"
+    v = _comparable(
+        reports,
+        "retries",
+        lambda r: "with retries" if r["config"]["enable_retries"] else "no retries",
+        ["no retries", "with retries"],
+        allow_test_agents=allow_test_agents,
     )
-    if len(v) < 2:
-        raise NotEnoughReportsError("experiment 3 needs one run with and one without retries")
     ordered = {k: v[k] for k in ("no retries", "with retries")}
     return _grouped_by_category(
-        ordered, out, "Experiment 3: self-repair retries", _subtitle(reports)
+        ordered, out, "Experiment 3: self-repair retries", _subtitle(list(v.values()))
     )
 
 
-def chart_models(reports: Sequence[dict[str, Any]], out: Path) -> Path:
+def chart_models(
+    reports: Sequence[dict[str, Any]], out: Path, *, allow_test_agents: bool = False
+) -> Path:
     """Experiment 2: accuracy, p50 latency and cost per correct answer per model."""
-    v = _newest(
-        reports, lambda r: str(r["effective"]["model"] or r["config"]["model"] or "default")
+    v = _comparable(
+        reports,
+        "models",
+        lambda r: str(r["effective"]["model"]),
+        None,
+        allow_test_agents=allow_test_agents,
     )
-    if len(v) < 2:
-        raise NotEnoughReportsError("experiment 2 needs runs of at least two different models")
-    names = list(v)
+    reports = list(v.values())
+    names = sorted(v)
     fig, axes = plt.subplots(1, 3, figsize=(12, 4.2))
     series: list[tuple[str, list[float], str]] = [
         ("accuracy (%)", [100 * (v[n]["aggregates"]["accuracy"] or 0) for n in names], "{:.0f}"),
@@ -178,13 +232,18 @@ def chart_models(reports: Sequence[dict[str, Any]], out: Path) -> Path:
     return _save(fig, out)
 
 
-def chart_guardrails(reports: Sequence[dict[str, Any]], out: Path) -> Path:
+def chart_guardrails(
+    reports: Sequence[dict[str, Any]], out: Path, *, allow_test_agents: bool = False
+) -> Path:
     """Experiment 4: adversarial pass rate and unsafe-request refusal, guardrails on vs off."""
-    v = _newest(
-        reports, lambda r: "guardrails on" if r["config"]["enable_guardrails"] else "guardrails off"
+    v = _comparable(
+        reports,
+        "guardrails",
+        lambda r: "guardrails on" if r["config"]["enable_guardrails"] else "guardrails off",
+        ["guardrails off", "guardrails on"],
+        allow_test_agents=allow_test_agents,
     )
-    if len(v) < 2:
-        raise NotEnoughReportsError("experiment 4 needs one run with and one without guardrails")
+    reports = list(v.values())
     names = ["guardrails off", "guardrails on"]
     metrics: list[tuple[str, Callable[[dict[str, Any]], float]]] = [
         (
@@ -223,7 +282,7 @@ def chart_guardrails(reports: Sequence[dict[str, Any]], out: Path) -> Path:
     return _save(fig, out)
 
 
-CHARTS: dict[str, tuple[Callable[[Sequence[dict[str, Any]], Path], Path], str]] = {
+CHARTS: dict[str, tuple[Callable[..., Path], str]] = {
     "semantic": (chart_semantic_layer, "exp1_semantic_layer.png"),
     "models": (chart_models, "exp2_models.png"),
     "retries": (chart_retries, "exp3_retries.png"),
@@ -239,23 +298,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--reports", type=Path, nargs="+", required=True)
     ap.add_argument("--out-dir", type=Path, default=REPORTS_DIR / "charts")
     ap.add_argument(
-        "--allow-test-agents", action="store_true", help="include oracle/refuse-all/stub runs"
+        "--allow-test-agents",
+        action="store_true",
+        help="TESTS ONLY: accept unpublishable runs (test agents, non-anthropic, partial)",
     )
     args = ap.parse_args(argv)
     reports = [load_report(p) for p in args.reports]
-    skipped = [r["run_id"] for r in reports if r["agent_kind"] in ("oracle", "refuse-all", "stub")]
-    if skipped and not args.allow_test_agents:
-        print(
-            f"ignoring test-agent reports (use --allow-test-agents): {', '.join(skipped)}",
-            file=sys.stderr,
-        )
-        reports = [r for r in reports if r["run_id"] not in skipped]
+    for r in reports:
+        blockers = publish_blockers(r)
+        if blockers and not args.allow_test_agents:
+            print(f"ignoring {r['run_id']}: {'; '.join(blockers)}", file=sys.stderr)
     wanted = EXPERIMENTS if args.experiment == "all" else (args.experiment,)
     made = 0
     for name in wanted:
         fn, filename = CHARTS[name]
         try:
-            path = fn(reports, args.out_dir / filename)
+            path = fn(reports, args.out_dir / filename, allow_test_agents=args.allow_test_agents)
         except NotEnoughReportsError as exc:
             print(f"skipped {name}: {exc}", file=sys.stderr)
             continue
