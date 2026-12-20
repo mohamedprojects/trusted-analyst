@@ -35,7 +35,7 @@ data = [
     "kaggle",
     "pandas>=2.2",
 ]
-ui = ["streamlit>=1.38", "altair>=5"]
+ui = ["streamlit>=1.50", "altair>=5"]
 observability = ["langfuse>=5.3"]
 eval = ["pandas>=2.2", "matplotlib>=3.8"]
 
