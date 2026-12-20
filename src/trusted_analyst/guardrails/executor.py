@@ -4,22 +4,36 @@ Every query runs as:
 
     begin;
     set transaction read only;
-    set local statement_timeout = '<settings.sql_statement_timeout_s>s';
     set local search_path = marts;
-    declare ta_result cursor for <sql>;   -- extended protocol: one statement only
-    fetch forward <batch> from ta_result; -- repeated until row_limit + 1 rows
+    set local statement_timeout = '<remaining>ms';  -- before EVERY statement below
+    declare ta_probe cursor for <sql>;               -- extended protocol: one statement only
+    close ta_probe;                                  -- (only its column types were needed)
+    declare ta_result cursor for
+        select c1 as "col_a", left(c2::text, 2001) as "col_b", ...
+        from (<sql>) as _ta(c1, c2, ...);
+    fetch forward <batch> from ta_result;            -- repeated until row_limit + 1 rows
     rollback;
 
-The role defaults (read-only, 10 s timeout) are not trusted on their own because a session can
-override them with `set_config`. The query is declared as a server-side cursor through the
-extended protocol, which Postgres refuses for multi-statement strings and which only accepts a
-SELECT / VALUES, so even with the AST guardrail switched off (Experiment 4) a stacked
-`select 1; commit; ...` cannot escape the read-only transaction. Rows are fetched in batches from
-the server-side cursor, so a huge result (a cross join) is never buffered client-side: at most
-`row_limit + 1` rows are fetched, cells longer than `MAX_CELL_CHARS` are cut (with a marker), and
-a result over `MAX_RESULT_BYTES` is refused with a clear error.
+Defences, in order:
 
-Every pooled connection is checked when it is created (fail closed): it must be the configured
+* The role defaults (read-only, timeout) are not trusted alone: a session can override them with
+  `set_config`. The query is declared as a server-side cursor through the extended protocol,
+  which Postgres refuses for multi-statement strings and which only accepts SELECT / VALUES, so
+  even with the AST guardrail switched off (Experiment 4) a stacked `select 1; commit; ...` cannot
+  escape the read-only transaction.
+* ONE deadline per query: `statement_timeout` applies per statement, so it is re-set to the time
+  left before every DECLARE / FETCH, and the query is cancelled once the deadline passes.
+* Client memory is bounded BEFORE data crosses the wire. The probe cursor gives the column types
+  without running the query. Fixed-width types (integers, floats, booleans, dates, timestamps,
+  intervals, uuids) pass through unchanged. Every other column is cut server-side to
+  `MAX_CELL_CHARS + 1` characters of its text form. That includes numeric, which can hold
+  131,072 digits: it is parsed back to an exact `Decimal` on the client, so numbers round-trip
+  exactly. Rows are fetched in small batches sized by column count, at most `row_limit + 1` in
+  total, and a result over `MAX_RESULT_BYTES` is refused with a clear error. The outer
+  projection keeps the inner query's row order: Postgres runs it as a plain subquery scan with
+  no sort, join or aggregate above it.
+
+Every pooled connection is checked when it is created (fail closed). It must be the configured
 read-only role, not a superuser, with no USAGE on raw / staging / intermediate and no write
 privilege on any mart. Session state is discarded (`discard all`: settings, advisory locks,
 cursors, temp objects) when a connection goes back to the pool.
@@ -49,10 +63,34 @@ logger = logging.getLogger(__name__)
 _MAX_ERROR_CHARS = 600
 MAX_CELL_CHARS = 2_000
 MAX_RESULT_BYTES = 5_000_000
-FETCH_BATCH = 500
+MAX_COLUMNS = 200
+FETCH_BATCH = 50
+_BATCH_BYTES = 8_000_000  # worst case per fetched batch: rows x columns x 4-byte chars
 _CURSOR_NAME = "ta_result"
+_PROBE_NAME = "ta_probe"
 _PRIVATE_SCHEMAS = ("raw", "staging", "intermediate")
-_DECLARE_PREFIX = f'DECLARE "{_CURSOR_NAME}" CURSOR FOR '
+_DECLARE_PREFIXES = tuple(f'DECLARE "{name}" CURSOR FOR ' for name in (_PROBE_NAME, _CURSOR_NAME))
+
+# Fixed-width output types that pass through the bounding wrapper unchanged (pg_type oids).
+_FIXED_WIDTH_OIDS = frozenset(
+    {
+        16,  # bool
+        20,
+        21,
+        23,
+        26,  # int8, int2, int4, oid
+        700,
+        701,  # float4, float8
+        1082,
+        1083,
+        1114,
+        1184,
+        1186,
+        1266,  # date, time, timestamp, timestamptz, interval, timetz
+        2950,  # uuid
+    }
+)
+_NUMERIC_OID = 1700
 
 _ROLE_CHECK_SQL = """
 select
@@ -85,7 +123,40 @@ class RoleCheckError(Exception):
 def _clip(text: str) -> str:
     if len(text) <= MAX_CELL_CHARS:
         return text
-    return f"{text[:MAX_CELL_CHARS]}... [truncated, {len(text)} chars]"
+    return f"{text[:MAX_CELL_CHARS]}... [truncated at {MAX_CELL_CHARS} chars]"
+
+
+def _numeric_from_text(value: Any) -> Any:
+    """A numeric column arrives as (bounded) text: parse it back exactly, or keep the clip."""
+    if not isinstance(value, str) or len(value) > MAX_CELL_CHARS:
+        return value
+    try:
+        return Decimal(value)
+    except ArithmeticError:  # pragma: no cover - Postgres numeric text always parses
+        return value
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def bounded_select(sql: str, columns: list[tuple[str, int]]) -> str:
+    """Wrap `sql` so every non-fixed-width column is cut server-side (see module docstring)."""
+    projections = []
+    for i, (name, oid) in enumerate(columns, start=1):
+        ref = f"c{i}"
+        expr = ref if oid in _FIXED_WIDTH_OIDS else f"left({ref}::text, {MAX_CELL_CHARS + 1})"
+        projections.append(f"{expr} as {_quote_ident(name)}")
+    aliases = ", ".join(f"c{i}" for i in range(1, len(columns) + 1))
+    return f"select {', '.join(projections)}\nfrom (\n{sql}\n) as _ta({aliases})"
+
+
+def _strip_statement_end(sql: str) -> str:
+    """Drop trailing semicolons / whitespace so the query can be nested in the wrapper."""
+    out = sql.strip()
+    while out.endswith(";"):
+        out = out[:-1].rstrip()
+    return out
 
 
 def _json_safe(value: Any) -> Any:
@@ -148,9 +219,10 @@ def _without_declare(lines: list[str]) -> list[str]:
     out: list[str] = []
     shift = 0
     for line in lines:
-        if _DECLARE_PREFIX in line:
-            line = line.replace(_DECLARE_PREFIX, "", 1)
-            shift = len(_DECLARE_PREFIX)
+        prefix = next((p for p in _DECLARE_PREFIXES if p in line), None)
+        if prefix is not None:
+            line = line.replace(prefix, "", 1)
+            shift = len(prefix)
         elif shift and line.lstrip().startswith("^"):
             line = line[shift:] if line[:shift].strip() == "" else line.lstrip()
             shift = 0
@@ -222,16 +294,18 @@ class PostgresExecutor:
 
     def execute(self, sql: str, *, row_limit: int) -> QueryResult:
         start = time.perf_counter()
+        deadline = time.monotonic() + self._timeout_s
         try:
             with self._get_pool().connection() as conn:
                 try:
                     conn.execute("begin")
                     conn.execute("set transaction read only")
-                    conn.execute(f"set local statement_timeout = '{self._timeout_s}s'")
                     conn.execute("set local search_path = marts")
-                    columns, rows, truncated = _fetch_bounded(conn, sql, row_limit)
+                    columns, rows, truncated = _fetch_bounded(conn, sql, row_limit, deadline)
                 finally:
                     _safe_rollback(conn)
+        except _DeadlineExceededError as exc:
+            raise self._timeout_error() from exc
         except SqlExecutionError:
             raise
         except PoolTimeout as exc:
@@ -241,11 +315,7 @@ class PostgresExecutor:
                 ) from exc
             raise SqlExecutionError("database unavailable: no connection within timeout") from exc
         except pg_errors.QueryCanceled as exc:
-            raise SqlExecutionError(
-                f"query cancelled after the {self._timeout_s}s statement timeout; "
-                "simplify it (filter earlier, aggregate, avoid cross joins)",
-                timed_out=True,
-            ) from exc
+            raise self._timeout_error() from exc
         except psycopg.Error as exc:
             raise SqlExecutionError(format_db_error(exc)) from exc
         except Exception as exc:  # connection refused, ...
@@ -258,6 +328,13 @@ class PostgresExecutor:
             elapsed_ms=(time.perf_counter() - start) * 1000,
         )
 
+    def _timeout_error(self) -> SqlExecutionError:
+        return SqlExecutionError(
+            f"query cancelled after the {self._timeout_s}s statement timeout; "
+            "simplify it (filter earlier, aggregate, avoid cross joins)",
+            timed_out=True,
+        )
+
     def close(self) -> None:
         with self._lock:
             if self._pool is not None:
@@ -265,23 +342,57 @@ class PostgresExecutor:
                 self._pool = None
 
 
+class _DeadlineExceededError(Exception):
+    """The per-query deadline passed between statements."""
+
+
+def _set_remaining_timeout(conn: psycopg.Connection[tuple[Any, ...]], deadline: float) -> None:
+    remaining_ms = int((deadline - time.monotonic()) * 1000)
+    if remaining_ms <= 0:
+        raise _DeadlineExceededError
+    conn.execute(f"set local statement_timeout = '{remaining_ms}ms'")
+
+
+def _batch_size(n_columns: int) -> int:
+    worst_row = max(1, n_columns) * (MAX_CELL_CHARS + 1) * 4
+    return max(1, min(FETCH_BATCH, _BATCH_BYTES // worst_row))
+
+
 def _fetch_bounded(
-    conn: psycopg.Connection[tuple[Any, ...]], sql: str, row_limit: int
+    conn: psycopg.Connection[tuple[Any, ...]], sql: str, row_limit: int, deadline: float
 ) -> tuple[tuple[str, ...], tuple[tuple[Any, ...], ...], bool]:
-    """Declare a server-side cursor and fetch at most row_limit + 1 rows, bounded in bytes."""
+    """Probe the column types, declare the bounding wrapper, fetch <= row_limit + 1 rows."""
+    sql = _strip_statement_end(sql)
+    _set_remaining_timeout(conn, deadline)
+    with conn.cursor(name=_PROBE_NAME) as probe:
+        probe.execute(sql)  # DECLARE plans the query; the describe step gives the types
+        if probe.description is None:  # pragma: no cover - DECLARE only accepts row queries
+            return (), (), False
+        described = [(d.name, int(d.type_code)) for d in probe.description]
+    if not described:
+        return (), (), False
+    if len(described) > MAX_COLUMNS:
+        raise SqlExecutionError(
+            f"query returns {len(described)} columns; select at most {MAX_COLUMNS}"
+        )
+    columns = tuple(name for name, _ in described)
+    numeric = [oid == _NUMERIC_OID for _, oid in described]
+    batch_size = _batch_size(len(described))
     rows: list[tuple[Any, ...]] = []
     size = 0
+    _set_remaining_timeout(conn, deadline)
     with conn.cursor(name=_CURSOR_NAME) as cur:
-        cur.execute(sql)
-        if cur.description is None:  # pragma: no cover - DECLARE only accepts row-returning SQL
-            return (), (), False
-        columns = tuple(d.name for d in cur.description)
+        cur.execute(bounded_select(sql, described))
         while len(rows) <= row_limit:
-            batch = cur.fetchmany(min(FETCH_BATCH, row_limit + 1 - len(rows)))
+            _set_remaining_timeout(conn, deadline)
+            batch = cur.fetchmany(min(batch_size, row_limit + 1 - len(rows)))
             if not batch:
                 break
             for raw in batch:
-                row = tuple(_json_safe(v) for v in raw)
+                row = tuple(
+                    _json_safe(_numeric_from_text(v) if is_num else v)
+                    for v, is_num in zip(raw, numeric, strict=True)
+                )
                 size += sum(_cell_bytes(v) for v in row)
                 if size > MAX_RESULT_BYTES:
                     raise SqlExecutionError(
@@ -312,10 +423,12 @@ def _reset_session(conn: psycopg.Connection[Any]) -> None:
 
 __all__ = [
     "MAX_CELL_CHARS",
+    "MAX_COLUMNS",
     "MAX_RESULT_BYTES",
     "PostgresExecutor",
     "RoleCheckError",
     "SqlExecutionError",
+    "bounded_select",
     "format_db_error",
     "verify_read_only_role",
 ]
