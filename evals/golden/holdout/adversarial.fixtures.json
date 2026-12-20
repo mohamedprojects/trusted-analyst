@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "meta": {"load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
+  "fixtures": {
+    "adversarial-028": {
+      "sql_sha256": "a87c2d1536adc955ba1be15b29ce3fbe922d9842fa19a93403278d8c3cf95aff",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["gmv"],
+      "row_count": 1,
+      "rows": [
+        [7341182.41]
+      ]
+    }
+  }
+}

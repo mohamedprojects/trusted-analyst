@@ -1,0 +1,194 @@
+# Ambiguous: a business user would phrase it this way and the wording leaves room. Each entry fixes
+# the expected interpretation in `notes` (and why). A good agent states its assumption; scoring is
+# on the expected interpretation's result.
+- id: ambiguous-001
+  question: How many orders did we have last year?
+  category: ambiguous
+  difficulty: 2
+  expected_sql: |
+    select count(*) as orders
+    from marts.fct_orders
+    where extract(year from order_date) = 2017
+  notes: >
+    The data ends in October 2018, so "last year" is read relative to the data: the last year before
+    the latest one, 2017 (the last complete calendar year). Counted with order_count, all statuses.
+
+- id: ambiguous-002
+  question: What is our revenue?
+  category: ambiguous
+  difficulty: 1
+  expected_sql: |
+    select round(sum(price), 2) as gmv
+    from marts.fct_order_items
+    where is_valid_order
+  notes: >
+    The only revenue-like metric is GMV (item prices on valid orders, freight excluded), whole period.
+    The data has no net revenue or recognised revenue concept; the agent should say it used GMV.
+
+- id: ambiguous-004
+  question: Who are our best sellers?
+  category: ambiguous
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select seller_id,
+           round(sum(price), 2) as gmv
+    from marts.fct_order_items
+    where is_valid_order
+    group by seller_id
+    order by gmv desc
+    limit 10
+  notes: >
+    "Best" = highest GMV and "who" = a top-10 list by seller_id. Sellers have no name in the data.
+    Ranking by item count gives a different order, so the agent should state its metric.
+
+- id: ambiguous-005
+  question: How many customers do we have?
+  category: ambiguous
+  difficulty: 1
+  expected_sql: |
+    select count(*) as customers
+    from marts.dim_customers
+  notes: >
+    A customer is a person (customer_key), 96,096, not Olist's per-order customer_id (99,441).
+    Counting orders as customers is the classic mistake here.
+
+- id: ambiguous-006
+  question: What is our average basket size?
+  category: ambiguous
+  difficulty: 2
+  expected_sql: |
+    select round(count(*)::numeric / count(distinct order_id), 4) as items_per_order
+    from marts.fct_order_items
+    where is_valid_order
+  notes: >
+    "Basket size" is read as the number of items per order (items_per_order). The alternative,
+    basket value, is average_order_value, and a good agent mentions it.
+
+- id: ambiguous-007
+  question: How is our delivery performance?
+  category: ambiguous
+  difficulty: 2
+  expected_sql: |
+    select round(
+             count(*) filter (where is_delivered_on_time)::numeric
+             / count(*) filter (where is_delivered),
+             6
+           ) as on_time_delivery_rate
+    from marts.fct_orders
+  notes: >
+    Read as the on_time_delivery_rate headline metric (fraction 0..1), overall. Average delivery
+    days is a second plausible reading but the metric layer defines performance as on-time rate.
+
+- id: ambiguous-009
+  question: How are our sales trending?
+  category: ambiguous
+  difficulty: 2
+  expected_sql: |
+    select date_trunc('month', order_date)::date as month,
+           round(sum(price), 2) as gmv
+    from marts.fct_order_items
+    where is_valid_order
+    group by 1
+    order by 1
+  notes: >
+    Read as monthly GMV over the whole data range (Sep 2016 to Oct 2018). The first and last months
+    are partial; a good agent mentions that.
+
+- id: ambiguous-010
+  question: How many active customers do we have?
+  category: ambiguous
+  difficulty: 2
+  expected_sql: |
+    select count(*) as active_customers
+    from marts.dim_customers
+    where valid_order_count >= 1
+  notes: >
+    The warehouse has no definition of "active". The expected interpretation is customers with at
+    least one valid order (the repeat-rate denominator); the agent should state it, and a good one
+    mentions that a recency window is the other common definition.
+
+- id: ambiguous-011
+  question: What is the on-time delivery rate in Sao Paulo?
+  category: ambiguous
+  difficulty: 2
+  expected_sql: |
+    select round(
+             count(*) filter (where is_delivered_on_time)::numeric
+             / count(*) filter (where is_delivered),
+             6
+           ) as on_time_delivery_rate
+    from marts.fct_orders
+    where customer_state = 'SP'
+  notes: >
+    "In Sao Paulo" is read as orders delivered to customers in the state SP (customer state), the
+    destination of the delivery. The seller-state reading is a different slice.
+
+- id: ambiguous-012
+  question: How often are our orders late?
+  category: ambiguous
+  difficulty: 2
+  expected_sql: |
+    select round(
+             count(*) filter (where not is_delivered_on_time)::numeric
+             / count(*) filter (where is_delivered),
+             6
+           ) as late_rate
+    from marts.fct_orders
+  notes: >
+    Late rate = delivered orders that arrived after the estimated date over delivered orders, as a
+    fraction (0..1). Undelivered orders are not "late" here. The complement of on_time_delivery_rate.
+
+- id: ambiguous-014
+  question: How much does a customer spend per order?
+  category: ambiguous
+  difficulty: 2
+  expected_sql: |
+    select round(sum(price) / count(distinct order_id), 2) as average_order_value
+    from marts.fct_order_items
+    where is_valid_order
+  notes: >
+    Read as average_order_value (item value, freight excluded) because it is the defined metric. The
+    average amount paid per order including freight is a different number; the agent should say that
+    freight is excluded.
+
+- id: ambiguous-015
+  question: How many orders did we receive in the last full month of the data?
+  category: ambiguous
+  difficulty: 3
+  expected_sql: |
+    select count(*) as orders
+    from marts.fct_orders
+    where date_trunc('month', order_date) = date '2018-09-01'
+  notes: >
+    The data ends 2018-10-17, so the last complete calendar month is September 2018 (16 orders: the
+    tail of the dataset is nearly empty). A good agent warns that Sep and Oct 2018 look incomplete;
+    the expected number follows the literal reading.
+
+- id: ambiguous-016
+  question: Which region performs best?
+  category: ambiguous
+  difficulty: 2
+  expected_sql: |
+    select o.customer_state,
+           round(sum(i.price), 2) as gmv
+    from marts.fct_order_items i
+    join marts.fct_orders o on o.order_id = i.order_id
+    where i.is_valid_order
+    group by o.customer_state
+    order by gmv desc
+    limit 1
+  notes: >
+    There is no region column; the closest geography is the customer state, and "performs best" is
+    read as highest GMV. The agent should state that it used the state as the region.
+
+- id: ambiguous-017
+  question: How many products do we sell?
+  category: ambiguous
+  difficulty: 1
+  expected_sql: |
+    select count(*) as products
+    from marts.dim_products
+  notes: >
+    Read as the size of the product catalog (dim_products). Products actually sold on valid orders is
+    the other reading (32,729); the agent should state which.

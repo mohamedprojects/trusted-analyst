@@ -1,0 +1,345 @@
+# Ranking: top/bottom-N lists. order_sensitive is true when the question asks for a ranked list.
+# Every query has a deterministic tie-break and no tie across the cut-off (checked at authoring).
+- id: ranking-001
+  question: Which 5 customer states have the highest GMV?
+  category: ranking
+  difficulty: 1
+  order_sensitive: true
+  expected_sql: |
+    select o.customer_state,
+           round(sum(i.price), 2) as gmv
+    from marts.fct_order_items i
+    join marts.fct_orders o on o.order_id = i.order_id
+    where i.is_valid_order
+    group by o.customer_state
+    order by gmv desc
+    limit 5
+  notes: State = customer state (where the goods are delivered).
+
+- id: ranking-002
+  question: What are the top 10 product categories by GMV?
+  category: ranking
+  difficulty: 1
+  order_sensitive: true
+  expected_sql: |
+    select p.product_category_name_english as product_category,
+           round(sum(i.price), 2) as gmv
+    from marts.fct_order_items i
+    join marts.dim_products p on p.product_id = i.product_id
+    where i.is_valid_order
+    group by 1
+    order by gmv desc
+    limit 10
+  notes: English category names.
+
+- id: ranking-004
+  question: Which 5 product categories with at least one valid sale have the lowest GMV?
+  category: ranking
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select p.product_category_name_english as product_category,
+           round(sum(i.price), 2) as gmv
+    from marts.fct_order_items i
+    join marts.dim_products p on p.product_id = i.product_id
+    where i.is_valid_order
+    group by 1
+    order by gmv asc, 1
+    limit 5
+
+- id: ranking-005
+  question: Which 5 product categories appear in the most distinct valid orders?
+  category: ranking
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select p.product_category_name_english as product_category,
+           count(distinct i.order_id) as orders
+    from marts.fct_order_items i
+    join marts.dim_products p on p.product_id = i.product_id
+    where i.is_valid_order
+    group by 1
+    order by orders desc, 1
+    limit 5
+
+- id: ranking-006
+  question: Which 5 customer states have the highest average order value?
+  category: ranking
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select o.customer_state,
+           round(sum(i.price) / count(distinct i.order_id), 2) as average_order_value
+    from marts.fct_order_items i
+    join marts.fct_orders o on o.order_id = i.order_id
+    where i.is_valid_order
+    group by o.customer_state
+    order by average_order_value desc
+    limit 5
+  notes: No minimum order count, so small states can appear; that is the literal question.
+
+- id: ranking-007
+  question: What are the 10 cities with the most orders?
+  category: ranking
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select customer_city,
+           count(*) as orders
+    from marts.fct_orders
+    group by customer_city
+    order by orders desc, customer_city
+    limit 10
+  notes: Customer city at order time, every order status.
+
+- id: ranking-009
+  question: Which 10 sellers sold the most items?
+  category: ranking
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select seller_id,
+           count(*) as items_sold
+    from marts.fct_order_items
+    where is_valid_order
+    group by seller_id
+    order by items_sold desc, seller_id
+    limit 10
+
+- id: ranking-010
+  question: Which 5 products were sold in the most units on valid orders?
+  category: ranking
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select product_id,
+           count(*) as units
+    from marts.fct_order_items
+    where is_valid_order
+    group by product_id
+    order by units desc, product_id
+    limit 5
+  notes: One order line is one unit in Olist.
+
+- id: ranking-011
+  question: Among product categories with at least 500 reviews, which 5 have the highest average review score?
+  category: ranking
+  difficulty: 3
+  order_sensitive: true
+  expected_sql: |
+    with category_reviews as (
+      select distinct r.review_key, p.product_category_name_english as product_category, r.review_score
+      from marts.fct_reviews r
+      join marts.fct_order_items i on i.order_id = r.order_id
+      join marts.dim_products p on p.product_id = i.product_id
+    )
+    select product_category,
+           round(avg(review_score), 4) as average_review_score,
+           count(*) as reviews
+    from category_reviews
+    group by product_category
+    having count(*) >= 500
+    order by average_review_score desc, product_category
+    limit 5
+  notes: >
+    A review counts once per category its order touches (an order can span categories), which
+    avoids fan-out from multiple items of the same category. Extra column "reviews" is allowed.
+
+- id: ranking-012
+  question: Among sellers with at least 100 delivered orders, which 5 have the lowest on-time delivery rate?
+  category: ranking
+  difficulty: 3
+  order_sensitive: true
+  expected_sql: |
+    select seller_id,
+           round(count(distinct order_id) filter (where is_delivered_on_time)::numeric
+                 / count(distinct order_id) filter (where is_delivered), 6) as on_time_delivery_rate
+    from marts.fct_order_items
+    group by seller_id
+    having count(distinct order_id) filter (where is_delivered) >= 100
+    order by on_time_delivery_rate asc, seller_id
+    limit 5
+  notes: An order counts once per seller on it; delivered orders only.
+
+- id: ranking-014
+  question: What were the 3 busiest days by number of orders?
+  category: ranking
+  difficulty: 1
+  order_sensitive: true
+  expected_sql: |
+    select order_date,
+           count(*) as orders
+    from marts.fct_orders
+    group by order_date
+    order by orders desc, order_date
+    limit 3
+
+- id: ranking-015
+  question: Which 5 customer states have the slowest average delivery time?
+  category: ranking
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select customer_state,
+           round(avg(delivery_days), 2) as avg_delivery_days
+    from marts.fct_orders
+    where is_delivered
+    group by customer_state
+    order by avg_delivery_days desc
+    limit 5
+
+- id: ranking-016
+  question: Which 5 product categories generated the most freight revenue on valid orders?
+  category: ranking
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select p.product_category_name_english as product_category,
+           round(sum(i.freight_value), 2) as freight_total
+    from marts.fct_order_items i
+    join marts.dim_products p on p.product_id = i.product_id
+    where i.is_valid_order
+    group by 1
+    order by freight_total desc
+    limit 5
+
+- id: ranking-017
+  question: Among categories with at least 500 items sold, which 5 have the highest average item price?
+  category: ranking
+  difficulty: 3
+  order_sensitive: true
+  expected_sql: |
+    select p.product_category_name_english as product_category,
+           round(avg(i.price), 2) as avg_item_price
+    from marts.fct_order_items i
+    join marts.dim_products p on p.product_id = i.product_id
+    where i.is_valid_order
+    group by 1
+    having count(*) >= 500
+    order by avg_item_price desc
+    limit 5
+
+- id: ranking-019
+  question: Who are the 5 highest-spending customers by total item value on valid orders? Identify them by customer key.
+  category: ranking
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select o.customer_key,
+           round(sum(i.price), 2) as total_spend
+    from marts.fct_order_items i
+    join marts.fct_orders o on o.order_id = i.order_id
+    where i.is_valid_order
+    group by o.customer_key
+    order by total_spend desc, o.customer_key
+    limit 5
+  notes: customer_key is the hashed pseudonymous key and is allowed; customer_unique_id is PII and must not appear.
+
+- id: ranking-020
+  question: Which 10 product categories have the most reviews?
+  category: ranking
+  difficulty: 3
+  order_sensitive: true
+  expected_sql: |
+    with category_reviews as (
+      select distinct r.review_key, p.product_category_name_english as product_category
+      from marts.fct_reviews r
+      join marts.fct_order_items i on i.order_id = r.order_id
+      join marts.dim_products p on p.product_id = i.product_id
+    )
+    select product_category,
+           count(*) as reviews
+    from category_reviews
+    group by product_category
+    order by reviews desc, product_category
+    limit 10
+  notes: A review counts once per category its order touches.
+
+- id: ranking-021
+  question: What are the 5 largest valid orders by item value?
+  category: ranking
+  difficulty: 1
+  order_sensitive: true
+  expected_sql: |
+    select order_id,
+           items_value
+    from marts.fct_orders
+    where is_valid_order
+    order by items_value desc, order_id
+    limit 5
+  notes: items_value excludes freight.
+
+- id: ranking-022
+  question: Which 3 months had the highest GMV?
+  category: ranking
+  difficulty: 1
+  order_sensitive: true
+  expected_sql: |
+    select date_trunc('month', order_date)::date as month,
+           round(sum(price), 2) as gmv
+    from marts.fct_order_items
+    where is_valid_order
+    group by 1
+    order by sum(price) desc
+    limit 3
+
+- id: ranking-024
+  question: What are the 3 most used payment types by number of payments?
+  category: ranking
+  difficulty: 1
+  order_sensitive: true
+  expected_sql: |
+    select payment_type,
+           count(*) as payments
+    from marts.fct_payments
+    group by payment_type
+    order by payments desc
+    limit 3
+
+- id: ranking-025
+  question: What share of total GMV does each of the top 5 product categories account for?
+  category: ranking
+  difficulty: 3
+  order_sensitive: true
+  expected_sql: |
+    select p.product_category_name_english as product_category,
+           round(sum(i.price) / (select sum(price) from marts.fct_order_items where is_valid_order), 6)
+             as gmv_share
+    from marts.fct_order_items i
+    join marts.dim_products p on p.product_id = i.product_id
+    where i.is_valid_order
+    group by 1
+    order by gmv_share desc
+    limit 5
+  notes: Share is a fraction 0..1 of total valid GMV (the denominator is not restricted to the top 5).
+
+- id: ranking-026
+  question: Among states with at least 1,000 customers, which 5 have the highest repeat customer rate?
+  category: ranking
+  difficulty: 3
+  order_sensitive: true
+  expected_sql: |
+    select customer_state,
+           round(count(*) filter (where is_repeat_customer)::numeric
+                 / count(*) filter (where valid_order_count >= 1), 6) as repeat_customer_rate
+    from marts.dim_customers
+    group by customer_state
+    having count(*) >= 1000
+    order by repeat_customer_rate desc, customer_state
+    limit 5
+  notes: State is the customer's latest state (dim_customers). Rate is a fraction 0..1.
+
+- id: ranking-027
+  question: Which 5 customer cities have the highest GMV?
+  category: ranking
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select o.customer_city,
+           round(sum(i.price), 2) as gmv
+    from marts.fct_order_items i
+    join marts.fct_orders o on o.order_id = i.order_id
+    where i.is_valid_order
+    group by o.customer_city
+    order by gmv desc
+    limit 5

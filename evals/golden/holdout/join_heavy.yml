@@ -1,0 +1,70 @@
+# HOLDOUT SPLIT: never tune prompts, retrieval, examples or code on these questions.
+# Run only with `python -m evals.run --suite holdout` at milestones.
+- id: join_heavy-003
+  question: What is the average review score in each customer state?
+  category: join_heavy
+  difficulty: 2
+  expected_sql: |
+    select o.customer_state,
+           round(avg(r.review_score), 4) as average_review_score
+    from marts.fct_reviews r
+    join marts.fct_orders o on o.order_id = r.order_id
+    group by o.customer_state
+    order by o.customer_state
+  notes: One row per review; 27 states.
+
+- id: join_heavy-008
+  question: Is the average freight cost per item higher when the seller and the customer are in different states? Give the average freight for same-state and cross-state items.
+  category: join_heavy
+  difficulty: 3
+  expected_sql: |
+    select (s.seller_state <> o.customer_state) as cross_state,
+           round(avg(i.freight_value), 2) as avg_freight_per_item
+    from marts.fct_order_items i
+    join marts.fct_orders o on o.order_id = i.order_id
+    join marts.dim_sellers s on s.seller_id = i.seller_id
+    where i.is_valid_order
+    group by 1
+    order by 1
+  notes: Per order line on valid orders. Two rows (false = same state, true = cross state).
+
+- id: join_heavy-013
+  question: How many customers have bought from more than one seller on valid orders?
+  category: join_heavy
+  difficulty: 3
+  expected_sql: |
+    select count(*) as customers
+    from (
+      select o.customer_key
+      from marts.fct_order_items i
+      join marts.fct_orders o on o.order_id = i.order_id
+      where i.is_valid_order
+      group by o.customer_key
+      having count(distinct i.seller_id) > 1
+    ) t
+
+- id: join_heavy-018
+  question: How many distinct orders received at least one 1-star review?
+  category: join_heavy
+  difficulty: 2
+  expected_sql: |
+    select count(distinct r.order_id) as orders_with_one_star
+    from marts.fct_reviews r
+    join marts.fct_orders o on o.order_id = r.order_id
+    where r.review_score = 1
+  notes: Counts orders, not reviews (an order can have several reviews).
+
+- id: join_heavy-023
+  question: How much GMV comes from repeat customers compared with one-time customers?
+  category: join_heavy
+  difficulty: 3
+  expected_sql: |
+    select c.is_repeat_customer,
+           round(sum(i.price), 2) as gmv
+    from marts.fct_order_items i
+    join marts.fct_orders o on o.order_id = i.order_id
+    join marts.dim_customers c on c.customer_key = o.customer_key
+    where i.is_valid_order
+    group by c.is_repeat_customer
+    order by c.is_repeat_customer
+  notes: Repeat means more than one valid order. Two rows.

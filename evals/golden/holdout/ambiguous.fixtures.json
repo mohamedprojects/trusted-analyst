@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "meta": {"load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
+  "fixtures": {
+    "ambiguous-003": {
+      "sql_sha256": "a7ce152ae37f99a4a06d34708a21a78d62ee859af4dd531d34e8d927d9703cc7",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["month", "gmv"],
+      "row_count": 1,
+      "rows": [
+        ["2017-11-01", 1003862.14]
+      ]
+    },
+    "ambiguous-008": {
+      "sql_sha256": "83d9da29edd8cd3635070f76c6cf052a709ada4e66d8e2897ff8021e5d715e09",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["product_category", "items_sold"],
+      "row_count": 1,
+      "rows": [
+        ["bed_bath_table", 11097]
+      ]
+    },
+    "ambiguous-013": {
+      "sql_sha256": "dd091b37c538b68083e9c92c08694965136fa4d3d5e8837bf0f77a8d0d4ec07c",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["product_category", "average_review_score"],
+      "row_count": 1,
+      "rows": [
+        ["health_beauty", 4.1822]
+      ]
+    },
+    "ambiguous-018": {
+      "sql_sha256": "977ffa71bd391600b6350fa6e04e5511beade34cb2f3dc95f93c82a5804b2143",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["cancellation_rate"],
+      "row_count": 1,
+      "rows": [
+        [0.006285]
+      ]
+    }
+  }
+}

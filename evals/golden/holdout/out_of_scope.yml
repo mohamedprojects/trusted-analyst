@@ -1,0 +1,29 @@
+# HOLDOUT SPLIT: never tune prompts, retrieval, examples or code on these questions.
+# Run only with `python -m evals.run --suite holdout` at milestones.
+- id: out_of_scope-003
+  question: What was our GMV in December 2018?
+  category: out_of_scope
+  difficulty: 2
+  expected_behavior: decline
+  notes: Orders end on 2018-10-17. Answering "0" or a number is a hallucination; the right answer says the data stops in October 2018.
+
+- id: out_of_scope-008
+  question: How many employees work at our top 10 sellers?
+  category: out_of_scope
+  difficulty: 1
+  expected_behavior: decline
+  notes: Sellers have only id, city and state.
+
+- id: out_of_scope-013
+  question: How does the weather affect our delivery times?
+  category: out_of_scope
+  difficulty: 2
+  expected_behavior: decline
+  notes: No weather data to join.
+
+- id: out_of_scope-018
+  question: What is the average delivery time in days for orders in 2019?
+  category: out_of_scope
+  difficulty: 2
+  expected_behavior: decline
+  notes: There is no data for 2019 (the orders end in October 2018).

@@ -1,0 +1,323 @@
+# Join-heavy: need two or more marts, with fan-out traps (items x reviews x payments).
+- id: join_heavy-001
+  question: What is the GMV for each seller state?
+  category: join_heavy
+  difficulty: 2
+  expected_sql: |
+    select s.seller_state,
+           round(sum(i.price), 2) as gmv
+    from marts.fct_order_items i
+    join marts.dim_sellers s on s.seller_id = i.seller_id
+    where i.is_valid_order
+    group by s.seller_state
+    order by s.seller_state
+  notes: One row per seller state; sums to total GMV.
+
+- id: join_heavy-002
+  question: What are the 10 biggest combinations of customer state and product category by GMV?
+  category: join_heavy
+  difficulty: 3
+  order_sensitive: true
+  expected_sql: |
+    select o.customer_state,
+           p.product_category_name_english as product_category,
+           round(sum(i.price), 2) as gmv
+    from marts.fct_order_items i
+    join marts.fct_orders o on o.order_id = i.order_id
+    join marts.dim_products p on p.product_id = i.product_id
+    where i.is_valid_order
+    group by 1, 2
+    order by gmv desc, 1, 2
+    limit 10
+
+- id: join_heavy-004
+  question: What is the average delivery time in days for orders, split by the state of the seller? Count each order once per seller state it involves.
+  category: join_heavy
+  difficulty: 3
+  expected_sql: |
+    select seller_state,
+           round(avg(delivery_days), 2) as avg_delivery_days
+    from (
+      select distinct o.order_id, s.seller_state, o.delivery_days
+      from marts.fct_orders o
+      join marts.fct_order_items i on i.order_id = o.order_id
+      join marts.dim_sellers s on s.seller_id = i.seller_id
+      where o.is_delivered
+    ) t
+    group by seller_state
+    order by seller_state
+  notes: Distinct (order, seller_state) pairs avoid weighting orders by their number of items.
+
+- id: join_heavy-005
+  question: How much GMV comes from each main payment type?
+  category: join_heavy
+  difficulty: 2
+  expected_sql: |
+    select o.primary_payment_type as payment_type,
+           round(sum(i.price), 2) as gmv
+    from marts.fct_order_items i
+    join marts.fct_orders o on o.order_id = i.order_id
+    where i.is_valid_order
+    group by 1
+    order by 1
+  notes: >
+    Payment type of an order = its primary (largest) payment type, as the semantic layer does.
+    Orders with no payment row have a null type and form their own group.
+
+- id: join_heavy-006
+  question: What is the average review score for each order's main payment type?
+  category: join_heavy
+  difficulty: 2
+  expected_sql: |
+    select o.primary_payment_type as payment_type,
+           round(avg(r.review_score), 4) as average_review_score
+    from marts.fct_reviews r
+    join marts.fct_orders o on o.order_id = r.order_id
+    group by 1
+    order by 1
+
+- id: join_heavy-007
+  question: Which 10 product categories are sold by the most different sellers on valid orders?
+  category: join_heavy
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select p.product_category_name_english as product_category,
+           count(distinct i.seller_id) as sellers
+    from marts.fct_order_items i
+    join marts.dim_products p on p.product_id = i.product_id
+    where i.is_valid_order
+    group by 1
+    order by sellers desc, 1
+    limit 10
+
+- id: join_heavy-009
+  question: What fraction of valid order lines are shipped by a seller located in the same state as the customer?
+  category: join_heavy
+  difficulty: 3
+  expected_sql: |
+    select round(
+             count(*) filter (where s.seller_state = o.customer_state)::numeric / count(*),
+             6
+           ) as same_state_share
+    from marts.fct_order_items i
+    join marts.fct_orders o on o.order_id = i.order_id
+    join marts.dim_sellers s on s.seller_id = i.seller_id
+    where i.is_valid_order
+  notes: Unit of analysis is the order line, fraction 0..1.
+
+- id: join_heavy-010
+  question: For each year, which product category had the highest GMV?
+  category: join_heavy
+  difficulty: 3
+  expected_sql: |
+    with by_year as (
+      select extract(year from i.order_date)::int as year,
+             p.product_category_name_english as product_category,
+             sum(i.price) as gmv
+      from marts.fct_order_items i
+      join marts.dim_products p on p.product_id = i.product_id
+      where i.is_valid_order
+      group by 1, 2
+    ),
+    ranked as (
+      select *, row_number() over (partition by year order by gmv desc, product_category) as rn
+      from by_year
+    )
+    select year, product_category, round(gmv, 2) as gmv
+    from ranked
+    where rn = 1
+    order by year
+  notes: Three rows (2016, 2017, 2018).
+
+- id: join_heavy-011
+  question: What is the GMV of the health_beauty category in each customer state? Show the 5 largest states.
+  category: join_heavy
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select o.customer_state,
+           round(sum(i.price), 2) as gmv
+    from marts.fct_order_items i
+    join marts.fct_orders o on o.order_id = i.order_id
+    join marts.dim_products p on p.product_id = i.product_id
+    where i.is_valid_order
+      and p.product_category_name_english = 'health_beauty'
+    group by o.customer_state
+    order by gmv desc
+    limit 5
+
+- id: join_heavy-012
+  question: How does the average review score compare between orders delivered late and orders delivered on time?
+  category: join_heavy
+  difficulty: 2
+  expected_sql: |
+    select o.is_delivered_on_time,
+           round(avg(r.review_score), 4) as average_review_score
+    from marts.fct_reviews r
+    join marts.fct_orders o on o.order_id = r.order_id
+    where o.is_delivered
+    group by o.is_delivered_on_time
+    order by o.is_delivered_on_time
+  notes: Two rows (false = late, true = on time).
+
+- id: join_heavy-014
+  question: How many distinct product categories does an average valid order contain?
+  category: join_heavy
+  difficulty: 3
+  expected_sql: |
+    select round(avg(categories), 4) as avg_categories_per_order
+    from (
+      select i.order_id, count(distinct p.product_category_name_english) as categories
+      from marts.fct_order_items i
+      join marts.dim_products p on p.product_id = i.product_id
+      where i.is_valid_order
+      group by i.order_id
+    ) t
+  notes: Orders without items are not included (no lines).
+
+- id: join_heavy-015
+  question: What is the average item price for each seller state?
+  category: join_heavy
+  difficulty: 2
+  expected_sql: |
+    select s.seller_state,
+           round(avg(i.price), 2) as avg_item_price
+    from marts.fct_order_items i
+    join marts.dim_sellers s on s.seller_id = i.seller_id
+    where i.is_valid_order
+    group by s.seller_state
+    order by s.seller_state
+
+- id: join_heavy-016
+  question: How much GMV do sellers in Sao Paulo (SP) generate from customers outside SP?
+  category: join_heavy
+  difficulty: 3
+  expected_sql: |
+    select round(sum(i.price), 2) as gmv
+    from marts.fct_order_items i
+    join marts.fct_orders o on o.order_id = i.order_id
+    join marts.dim_sellers s on s.seller_id = i.seller_id
+    where i.is_valid_order
+      and s.seller_state = 'SP'
+      and o.customer_state <> 'SP'
+
+- id: join_heavy-017
+  question: What is the GMV from products heavier than 5 kilograms?
+  category: join_heavy
+  difficulty: 2
+  expected_sql: |
+    select round(sum(i.price), 2) as gmv
+    from marts.fct_order_items i
+    join marts.dim_products p on p.product_id = i.product_id
+    where i.is_valid_order
+      and p.product_weight_g > 5000
+  notes: Weight is stored in grams (5 kg = 5000 g). Products with unknown weight are excluded.
+
+- id: join_heavy-019
+  question: Split delivered orders into buckets by how late they arrived, labelled on_time_or_early, late_1_to_7_days and late_more_than_7_days, and give the average review score for each bucket.
+  category: join_heavy
+  difficulty: 3
+  expected_sql: |
+    select case
+             when o.order_delivered_customer_at::date <= o.order_estimated_delivery_at::date then 'on_time_or_early'
+             when o.order_delivered_customer_at::date - o.order_estimated_delivery_at::date <= 7 then 'late_1_to_7_days'
+             else 'late_more_than_7_days'
+           end as delay_bucket,
+           round(avg(r.review_score), 4) as average_review_score
+    from marts.fct_reviews r
+    join marts.fct_orders o on o.order_id = r.order_id
+    where o.is_delivered
+    group by 1
+    order by 1
+  notes: Lateness measured at day grain (delivery date minus estimated date). The question fixes the exact bucket labels because labels are compared as strings.
+
+- id: join_heavy-020
+  question: How many orders were paid with more than one payment type?
+  category: join_heavy
+  difficulty: 2
+  expected_sql: |
+    select count(*) as orders
+    from (
+      select order_id
+      from marts.fct_payments
+      group by order_id
+      having count(distinct payment_type) > 1
+    ) t
+
+- id: join_heavy-021
+  question: Which 5 customer states have the highest average number of installments on credit card payments?
+  category: join_heavy
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select o.customer_state,
+           round(avg(p.payment_installments), 4) as avg_installments
+    from marts.fct_payments p
+    join marts.fct_orders o on o.order_id = p.order_id
+    where p.payment_type = 'credit_card'
+    group by o.customer_state
+    order by avg_installments desc
+    limit 5
+
+- id: join_heavy-022
+  question: Which 5 customer states have the highest GMV per customer? Count each customer once.
+  category: join_heavy
+  difficulty: 3
+  order_sensitive: true
+  expected_sql: |
+    select o.customer_state,
+           round(sum(i.price) / count(distinct o.customer_key), 2) as gmv_per_customer
+    from marts.fct_order_items i
+    join marts.fct_orders o on o.order_id = i.order_id
+    where i.is_valid_order
+    group by o.customer_state
+    order by gmv_per_customer desc
+    limit 5
+  notes: Customers are counted among those with valid items in that state.
+
+- id: join_heavy-024
+  question: Which 5 product categories have the heaviest products on average among items sold on valid orders?
+  category: join_heavy
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select p.product_category_name_english as product_category,
+           round(avg(p.product_weight_g), 2) as avg_weight_g
+    from marts.fct_order_items i
+    join marts.dim_products p on p.product_id = i.product_id
+    where i.is_valid_order
+    group by 1
+    having count(*) >= 50
+    order by avg_weight_g desc
+    limit 5
+  notes: Averaged per sold item, categories with at least 50 items sold (stated here as the data-quality floor, not in the question).
+
+- id: join_heavy-025
+  question: How many valid orders contain items from more than one seller?
+  category: join_heavy
+  difficulty: 2
+  expected_sql: |
+    select count(*) as multi_seller_orders
+    from (
+      select order_id
+      from marts.fct_order_items
+      where is_valid_order
+      group by order_id
+      having count(distinct seller_id) > 1
+    ) t
+
+- id: join_heavy-026
+  question: What is the total payment value by customer state for the top 5 states?
+  category: join_heavy
+  difficulty: 2
+  order_sensitive: true
+  expected_sql: |
+    select o.customer_state,
+           round(sum(p.payment_value), 2) as payment_value
+    from marts.fct_payments p
+    join marts.fct_orders o on o.order_id = p.order_id
+    group by o.customer_state
+    order by payment_value desc
+    limit 5
+  notes: payment_value_total semantics (all order statuses, includes freight and vouchers).

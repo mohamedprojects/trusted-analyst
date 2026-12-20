@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "meta": {"load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
+  "fixtures": {
+    "join_heavy-003": {
+      "sql_sha256": "e18524de49560343e18fd02f3a779898c83c8de5c13b0573817fabe497e9005e",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["customer_state", "average_review_score"],
+      "row_count": 27,
+      "rows": [
+        ["AC", 4.0494],
+        ["AL", 3.7512],
+        ["AM", 4.1837],
+        ["AP", 4.194],
+        ["BA", 3.8609],
+        ["CE", 3.851],
+        ["DF", 4.0647],
+        ["ES", 4.0417],
+        ["GO", 4.0425],
+        ["MA", 3.7641],
+        ["MG", 4.1362],
+        ["MS", 4.1188],
+        ["MT", 4.103],
+        ["PA", 3.8492],
+        ["PB", 4.0188],
+        ["PE", 4.0115],
+        ["PI", 3.9206],
+        ["PR", 4.18],
+        ["RJ", 3.875],
+        ["RN", 4.1058],
+        ["RO", 4.0516],
+        ["RR", 3.6087],
+        ["RS", 4.1333],
+        ["SC", 4.0718],
+        ["SE", 3.808],
+        ["SP", 4.174],
+        ["TO", 4.0968]
+      ]
+    },
+    "join_heavy-008": {
+      "sql_sha256": "78d9f7de0dfdd82cc89a7cf1f81be6b2c0a95a02685b9e651fe6ee20076abfa2",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["cross_state", "avg_freight_per_item"],
+      "row_count": 2,
+      "rows": [
+        [false, 13.45],
+        [true, 23.69]
+      ]
+    },
+    "join_heavy-013": {
+      "sql_sha256": "5e09450999960a3ba5c0bb7480c06578fb9745fc788ceb1177767df5e69ac6d5",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["customers"],
+      "row_count": 1,
+      "rows": [
+        [3241]
+      ]
+    },
+    "join_heavy-018": {
+      "sql_sha256": "02af4670499df6ff2c5d42d47960a29a6bf3754ca564bdf4a7ef52dd5237e862",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["orders_with_one_star"],
+      "row_count": 1,
+      "rows": [
+        [11393]
+      ]
+    },
+    "join_heavy-023": {
+      "sql_sha256": "4c364670e89bdc58c740906ebeaa7de03ee83e87bee80cd67cb35ad359e3d767",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["is_repeat_customer", "gmv"],
+      "row_count": 2,
+      "rows": [
+        [false, 12743904.32],
+        [true, 750496.42]
+      ]
+    }
+  }
+}

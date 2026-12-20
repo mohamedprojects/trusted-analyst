@@ -1,0 +1,306 @@
+{
+  "schema_version": 1,
+  "meta": {"load_run_id": "14c2cf0a-d3b3-43ac-bc7a-ae3d32cdc31f", "source_kind": "local", "warehouse_loaded_at": "2026-12-20 12:23:57.939510+00:00"},
+  "fixtures": {
+    "ranking-001": {
+      "sql_sha256": "57b4c0a0b64dbca9b41ac56085ad8d3299a627fd00c6304cd059d0265cb08d19",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["customer_state", "gmv"],
+      "row_count": 5,
+      "rows": [
+        ["SP", 5163867.22],
+        ["RJ", 1811623.42],
+        ["MG", 1573508.2],
+        ["RS", 742559.78],
+        ["PR", 676883.06]
+      ]
+    },
+    "ranking-002": {
+      "sql_sha256": "9fff48001a5b1170d9eba3e9618899b3c87341ff4c9a9c5189d82be73b2bfc0f",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["product_category", "gmv"],
+      "row_count": 10,
+      "rows": [
+        ["health_beauty", 1255695.13],
+        ["watches_gifts", 1198185.21],
+        ["bed_bath_table", 1035964.06],
+        ["sports_leisure", 979740.92],
+        ["computers_accessories", 904322.02],
+        ["furniture_decor", 727465.05],
+        ["housewares", 626825.8],
+        ["cool_stuff", 620770.49],
+        ["auto", 586585.73],
+        ["garden_tools", 481009.94]
+      ]
+    },
+    "ranking-004": {
+      "sql_sha256": "30e2a0491bc91677bbc7378f4db1608ef9fbafd16c6ec4dea486657ce3d6d33f",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["product_category", "gmv"],
+      "row_count": 5,
+      "rows": [
+        ["security_and_services", 283.29],
+        ["fashion_childrens_clothes", 569.85],
+        ["cds_dvds_musicals", 730.0],
+        ["home_comfort_2", 760.27],
+        ["flowers", 1110.04]
+      ]
+    },
+    "ranking-005": {
+      "sql_sha256": "2f457a93815d8234c1780a536e954838b62dc63154178648dde81896cc3d2ee3",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["product_category", "orders"],
+      "row_count": 5,
+      "rows": [
+        ["bed_bath_table", 9399],
+        ["health_beauty", 8800],
+        ["sports_leisure", 7673],
+        ["computers_accessories", 6654],
+        ["furniture_decor", 6425]
+      ]
+    },
+    "ranking-006": {
+      "sql_sha256": "e9f87ec4db3aa650ffe8dbc78d2514ded0704da6fbadfd820041b8668cb8faac",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["customer_state", "average_order_value"],
+      "row_count": 5,
+      "rows": [
+        ["PB", 216.34],
+        ["AP", 198.15],
+        ["AC", 197.32],
+        ["AL", 195.41],
+        ["RO", 187.12]
+      ]
+    },
+    "ranking-007": {
+      "sql_sha256": "876476e50d9f16a679c6e1f885a2916a94af0cd866b7001df24988f8cf0d1337",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["customer_city", "orders"],
+      "row_count": 10,
+      "rows": [
+        ["sao paulo", 15540],
+        ["rio de janeiro", 6882],
+        ["belo horizonte", 2773],
+        ["brasilia", 2131],
+        ["curitiba", 1521],
+        ["campinas", 1444],
+        ["porto alegre", 1379],
+        ["salvador", 1245],
+        ["guarulhos", 1189],
+        ["sao bernardo do campo", 938]
+      ]
+    },
+    "ranking-009": {
+      "sql_sha256": "cc0666a7b36b8c841f5e76507afa955a8f5ae2d479535be510521b371d852fd9",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["seller_id", "items_sold"],
+      "row_count": 10,
+      "rows": [
+        ["6560211a19b47992c3666cc44a7e94c0", 2025],
+        ["4a3ca9315b744ce9f8e9374361493884", 1985],
+        ["1f50f920176fa81dab994f9023523100", 1930],
+        ["cc419e0650a3c5ba77189a1882b7556a", 1766],
+        ["da8622b14eb17ae2831f4ac5b9dab84a", 1551],
+        ["955fee9216a65b617aa5c0531780ce60", 1498],
+        ["1025f0e2d44d7041d6cf58b6550e0bfa", 1428],
+        ["7c67e1448b00f6e969d365cea6b010ab", 1364],
+        ["ea8482cd71df3c1969d7b9473ff13abc", 1202],
+        ["7a67c85e85bb2ce8582c35f2203ad736", 1170]
+      ]
+    },
+    "ranking-010": {
+      "sql_sha256": "ea8ed8d978c1d02a82b10554312e736d7e883a83b373e0b817c8761dae29c48d",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["product_id", "units"],
+      "row_count": 5,
+      "rows": [
+        ["aca2eb7d00ea1a7b8ebd4e68314663af", 527],
+        ["99a4788cb24856965c36a24e339b6058", 487],
+        ["422879e10f46682990de24d770e7f83d", 484],
+        ["389d119b48cf3043d311335e499d9c6b", 391],
+        ["368c6c730842d78016ad823897a372db", 388]
+      ]
+    },
+    "ranking-011": {
+      "sql_sha256": "644d82858de482effdf0a0ace257efc455a62b8b887ed4f03502b07fd5211b44",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["product_category", "average_review_score", "reviews"],
+      "row_count": 5,
+      "rows": [
+        ["books_general_interest", 4.4626, 508],
+        ["luggage_accessories", 4.3311, 1030],
+        ["stationery", 4.2441, 2302],
+        ["pet_shop", 4.239, 1703],
+        ["perfumery", 4.1984, 3165]
+      ]
+    },
+    "ranking-012": {
+      "sql_sha256": "56a04ae78873c2aad43d316aba6bd4db8de0206eb7b9107ec48e1e78884a57f5",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["seller_id", "on_time_delivery_rate"],
+      "row_count": 5,
+      "rows": [
+        ["06a2c3af7b3aee5d69171b0e14f0ee87", 0.809769],
+        ["88460e8ebdecbfecb5f9601833981930", 0.829268],
+        ["1ca7077d890b907f89be8c954a02686a", 0.833333],
+        ["e5a3438891c0bfdb9394643f95273d8e", 0.842593],
+        ["cd68562d3f44870c08922d380acae552", 0.844262]
+      ]
+    },
+    "ranking-014": {
+      "sql_sha256": "0fe5228f402326d4bf52984e55efbe68834d8af3809268c5e259ad384933081b",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["order_date", "orders"],
+      "row_count": 3,
+      "rows": [
+        ["2017-11-24", 1176],
+        ["2017-11-25", 499],
+        ["2017-11-27", 403]
+      ]
+    },
+    "ranking-015": {
+      "sql_sha256": "5b31b57b2a29638589cd7d9015984d41f95b85a0ae4432e734dc9f731bc24a4f",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["customer_state", "avg_delivery_days"],
+      "row_count": 5,
+      "rows": [
+        ["RR", 29.39],
+        ["AP", 27.19],
+        ["AM", 26.43],
+        ["AL", 24.54],
+        ["PA", 23.77]
+      ]
+    },
+    "ranking-016": {
+      "sql_sha256": "7667047b2fe0248a33d47800f63d2f9d701743b1280d22cb6005b66edcb49353",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["product_category", "freight_total"],
+      "row_count": 5,
+      "rows": [
+        ["bed_bath_table", 204422.07],
+        ["health_beauty", 181970.65],
+        ["furniture_decor", 172160.99],
+        ["sports_leisure", 167503.71],
+        ["computers_accessories", 146619.56]
+      ]
+    },
+    "ranking-017": {
+      "sql_sha256": "67a581376030908a6b913842ea73c40107dcfc8de7b117d9d239fa89db7301ea",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["product_category", "avg_item_price"],
+      "row_count": 5,
+      "rows": [
+        ["musical_instruments", 280.7],
+        ["small_appliances", 280.04],
+        ["watches_gifts", 200.7],
+        ["cool_stuff", 164.27],
+        ["office_furniture", 161.88]
+      ]
+    },
+    "ranking-019": {
+      "sql_sha256": "b15e29c0244c64cdd928d74b74ba1a4e09426a6c63d52e6ef3af352c5012775b",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["customer_key", "total_spend"],
+      "row_count": 5,
+      "rows": [
+        ["4a2cd709fb8df349fb5b9452f366773f", 13440.0],
+        ["a284a6f2773aaef99e7f7826492041c1", 7388.0],
+        ["498a517061ed6507604de4f7d21f2350", 7160.0],
+        ["e066acc3e6a50682a954ee098e0bc62c", 6735.0],
+        ["3109752b1510e2c7163050af45788d25", 6729.0]
+      ]
+    },
+    "ranking-020": {
+      "sql_sha256": "c294fb8a7113db0b3bd9f2e150cd7b7125e5c5a8dd6ee7c05b64a50eca4d5095",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["product_category", "reviews"],
+      "row_count": 10,
+      "rows": [
+        ["bed_bath_table", 9432],
+        ["health_beauty", 8826],
+        ["sports_leisure", 7721],
+        ["computers_accessories", 6702],
+        ["furniture_decor", 6457],
+        ["housewares", 5865],
+        ["watches_gifts", 5586],
+        ["telephony", 4173],
+        ["auto", 3895],
+        ["toys", 3861]
+      ]
+    },
+    "ranking-021": {
+      "sql_sha256": "0b6320b487d475a94906e58403c21c7b34874c8a126969412ec63530e3e98aa9",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["order_id", "items_value"],
+      "row_count": 5,
+      "rows": [
+        ["03caa2c082116e1d31e67e9ae3700499", 13440.0],
+        ["736e1922ae60d0d6a89247b851902527", 7160.0],
+        ["0812eb902a67711a1cb742b3cdaa65ae", 6735.0],
+        ["fefacc66af859508bf1a7934eab1e97f", 6729.0],
+        ["f5136e38d1a14a4dbd87dff67da82701", 6499.0]
+      ]
+    },
+    "ranking-022": {
+      "sql_sha256": "276c3f6a1f6705f6617868503f7287ec3e83b9060748e1a2366a2a3e7c49ee71",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["month", "gmv"],
+      "row_count": 3,
+      "rows": [
+        ["2017-11-01", 1003862.14],
+        ["2018-04-01", 993592.98],
+        ["2018-05-01", 992871.75]
+      ]
+    },
+    "ranking-024": {
+      "sql_sha256": "aa9383a8d267f34d072ac30f766858e151060685abceb7ea9dc332e08c05ca42",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["payment_type", "payments"],
+      "row_count": 3,
+      "rows": [
+        ["credit_card", 76795],
+        ["boleto", 19784],
+        ["voucher", 5775]
+      ]
+    },
+    "ranking-025": {
+      "sql_sha256": "0f0e89395daf1603486b85474baa2e2c122bebfa958e4bc5321e4ef5daed355e",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["product_category", "gmv_share"],
+      "row_count": 5,
+      "rows": [
+        ["health_beauty", 0.093053],
+        ["watches_gifts", 0.088791],
+        ["bed_bath_table", 0.07677],
+        ["sports_leisure", 0.072604],
+        ["computers_accessories", 0.067015]
+      ]
+    },
+    "ranking-026": {
+      "sql_sha256": "1ee3fc5dbcad5511509e708ce522e1b50c534364854468db0498b5abd13aafd2",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["customer_state", "repeat_customer_rate"],
+      "row_count": 5,
+      "rows": [
+        ["RJ", 0.033826],
+        ["SP", 0.031502],
+        ["RS", 0.03134],
+        ["GO", 0.031056],
+        ["ES", 0.029744]
+      ]
+    },
+    "ranking-027": {
+      "sql_sha256": "1b120d951f7db8a87a98b1b77751099ef2a647a0ad8c247e94d40bb25a8761c3",
+      "generated_at": "2026-12-20T12:53:34+00:00",
+      "columns": ["customer_city", "gmv"],
+      "row_count": 5,
+      "rows": [
+        ["sao paulo", 1897019.8],
+        ["rio de janeiro", 986528.05],
+        ["belo horizonte", 350760.93],
+        ["brasilia", 300202.76],
+        ["curitiba", 208008.66]
+      ]
+    }
+  }
+}

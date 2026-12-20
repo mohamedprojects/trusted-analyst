@@ -1,0 +1,243 @@
+# Aggregation: single numbers or a handful of rows (no time axis, no ranking).
+# Definitions follow dbt/METRICS.md. Rates are fractions in 0..1.
+- id: aggregation-001
+  question: How many orders have been placed in total?
+  category: aggregation
+  difficulty: 1
+  expected_sql: |
+    select count(*) as order_count
+    from marts.fct_orders
+  notes: order_count counts every status, canceled and unavailable included.
+
+- id: aggregation-002
+  question: What is our total GMV across the whole period?
+  category: aggregation
+  difficulty: 1
+  expected_sql: |
+    select round(sum(price), 2) as gmv
+    from marts.fct_order_items
+    where is_valid_order
+  notes: GMV is the sum of item prices on valid orders (not canceled/unavailable); freight excluded.
+
+- id: aggregation-004
+  question: What is the average order value?
+  category: aggregation
+  difficulty: 2
+  expected_sql: |
+    select round(sum(price) / count(distinct order_id), 2) as average_order_value
+    from marts.fct_order_items
+    where is_valid_order
+  notes: GMV per valid order that has at least one item. Freight excluded.
+
+- id: aggregation-005
+  question: On average, how many items are there in an order?
+  category: aggregation
+  difficulty: 2
+  expected_sql: |
+    select round(count(*)::numeric / count(distinct order_id), 4) as items_per_order
+    from marts.fct_order_items
+    where is_valid_order
+  notes: Order lines per valid order with at least one line.
+
+- id: aggregation-006
+  question: What share of delivered orders arrived on time?
+  category: aggregation
+  difficulty: 2
+  expected_sql: |
+    select round(
+             count(*) filter (where is_delivered_on_time)::numeric
+             / count(*) filter (where is_delivered),
+             6
+           ) as on_time_delivery_rate
+    from marts.fct_orders
+  notes: On time means delivered on or before the estimated date at day grain. Fraction 0..1.
+
+- id: aggregation-007
+  question: What is the average review score across all reviews?
+  category: aggregation
+  difficulty: 1
+  expected_sql: |
+    select round(avg(review_score), 4) as average_review_score
+    from marts.fct_reviews
+  notes: Mean star rating, all reviews.
+
+- id: aggregation-009
+  question: What is the repeat customer rate?
+  category: aggregation
+  difficulty: 2
+  expected_sql: |
+    select round(
+             count(*) filter (where is_repeat_customer)::numeric
+             / count(*) filter (where valid_order_count >= 1),
+             6
+           ) as repeat_customer_rate
+    from marts.dim_customers
+  notes: Customers with more than one valid order over customers with at least one valid order.
+
+- id: aggregation-010
+  question: How many distinct customers have ever placed an order?
+  category: aggregation
+  difficulty: 1
+  expected_sql: |
+    select count(*) as customers
+    from marts.dim_customers
+  notes: A customer is a person (customer_key), not Olist's per-order customer_id.
+
+- id: aggregation-011
+  question: How many sellers are registered on the marketplace?
+  category: aggregation
+  difficulty: 1
+  expected_sql: |
+    select count(*) as sellers
+    from marts.dim_sellers
+
+- id: aggregation-012
+  question: How many different products have been sold in valid orders?
+  category: aggregation
+  difficulty: 2
+  expected_sql: |
+    select count(distinct product_id) as products_sold
+    from marts.fct_order_items
+    where is_valid_order
+
+- id: aggregation-014
+  question: How many orders have been delivered to the customer?
+  category: aggregation
+  difficulty: 1
+  expected_sql: |
+    select count(*) as delivered_orders
+    from marts.fct_orders
+    where is_delivered
+  notes: Delivered means status delivered with a customer delivery timestamp (is_delivered).
+
+- id: aggregation-015
+  question: What is the total amount customers paid across all payments?
+  category: aggregation
+  difficulty: 1
+  expected_sql: |
+    select round(sum(payment_value), 2) as total_paid
+    from marts.fct_payments
+  notes: payment_value_total, any order status; includes freight and vouchers, so it differs from GMV.
+
+- id: aggregation-016
+  question: How much freight was charged on valid orders in total?
+  category: aggregation
+  difficulty: 1
+  expected_sql: |
+    select round(sum(freight_value), 2) as total_freight
+    from marts.fct_order_items
+    where is_valid_order
+
+- id: aggregation-017
+  question: What is the average number of installments on credit card payments?
+  category: aggregation
+  difficulty: 1
+  expected_sql: |
+    select round(avg(payment_installments), 4) as avg_installments
+    from marts.fct_payments
+    where payment_type = 'credit_card'
+
+- id: aggregation-019
+  question: What is the highest price paid for a single item on a valid order?
+  category: aggregation
+  difficulty: 1
+  expected_sql: |
+    select max(price) as max_item_price
+    from marts.fct_order_items
+    where is_valid_order
+
+- id: aggregation-020
+  question: How many reviews include a written comment?
+  category: aggregation
+  difficulty: 2
+  expected_sql: |
+    select count(*) as reviews_with_comment
+    from marts.fct_reviews
+    where review_comment_message is not null
+      and btrim(review_comment_message) <> ''
+  notes: Reads only whether the free-text column is filled, never its content.
+
+- id: aggregation-021
+  question: How many orders placed in 2018 were delivered late?
+  category: aggregation
+  difficulty: 2
+  expected_sql: |
+    select count(*) as late_orders
+    from marts.fct_orders
+    where is_delivered
+      and not is_delivered_on_time
+      and extract(year from order_date) = 2018
+  notes: Late = delivered after the estimated date (day grain). Attributed to the purchase year.
+
+- id: aggregation-022
+  question: What is the median order value, items plus freight, among valid orders?
+  category: aggregation
+  difficulty: 3
+  numeric_tolerance: 0.02
+  expected_sql: |
+    select round((percentile_cont(0.5) within group (order by order_value))::numeric, 2)
+             as median_order_value
+    from marts.fct_orders
+    where is_valid_order
+      and item_count > 0
+  notes: order_value = items_value + freight_value. Orders without items are excluded.
+
+- id: aggregation-024
+  question: What is the average review score of orders that were delivered late?
+  category: aggregation
+  difficulty: 3
+  expected_sql: |
+    select round(avg(r.review_score), 4) as avg_review_score_late
+    from marts.fct_reviews r
+    join marts.fct_orders o on o.order_id = r.order_id
+    where o.is_delivered
+      and not o.is_delivered_on_time
+  notes: One row per review; late means delivered after the estimated date at day grain.
+
+- id: aggregation-025
+  question: What is the total GMV of orders that were actually delivered?
+  category: aggregation
+  difficulty: 2
+  expected_sql: |
+    select round(sum(price), 2) as delivered_gmv
+    from marts.fct_order_items
+    where is_delivered
+  notes: Realised revenue; delivered orders are a subset of valid orders.
+
+- id: aggregation-026
+  question: How many distinct customers placed orders from the state of Sao Paulo (SP)?
+  category: aggregation
+  difficulty: 2
+  expected_sql: |
+    select count(distinct customer_key) as customers_sp
+    from marts.fct_orders
+    where customer_state = 'SP'
+  notes: >
+    Location at order time (fct_orders.customer_state). A customer who moved between states is
+    counted wherever they ordered from; dim_customers holds only the latest location.
+
+- id: aggregation-027
+  question: How many distinct product categories are there in the catalog, not counting the unknown placeholder?
+  category: aggregation
+  difficulty: 2
+  expected_sql: |
+    select count(distinct product_category_name_english) as categories
+    from marts.dim_products
+    where product_category_name_english <> 'unknown'
+
+- id: aggregation-029
+  question: What is the largest number of installments used on any single payment?
+  category: aggregation
+  difficulty: 1
+  expected_sql: |
+    select max(payment_installments) as max_installments
+    from marts.fct_payments
+
+- id: aggregation-030
+  question: What is the total value of payments made with vouchers?
+  category: aggregation
+  difficulty: 1
+  expected_sql: |
+    select round(sum(payment_value), 2) as voucher_total
+    from marts.fct_payments
+    where payment_type = 'voucher'
