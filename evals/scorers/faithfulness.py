@@ -44,7 +44,8 @@ def load_rubric() -> str:
 
 
 def rubric_sha256() -> str:
-    return hashlib.sha256(RUBRIC_PATH.read_bytes()).hexdigest()
+    # normalise line endings so a CRLF checkout (Windows) hashes like an LF one (CI)
+    return hashlib.sha256(RUBRIC_PATH.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 class JudgeReply(BaseModel):
