@@ -239,6 +239,9 @@ services:
     command: ["streamlit", "run", "ui/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
     environment:
       API_URL: http://api:8000
+      # Used to build trace links that open in the USER's browser, so it must be the
+      # host-reachable Langfuse address, not the internal compose hostname.
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-http://localhost:3000}
     depends_on:
       api:
         condition: service_healthy
