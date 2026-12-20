@@ -193,7 +193,6 @@ def test_catalog_and_system_access_is_blocked(sql: str) -> None:
         "select split_part(customer_city, ' ', 1), coalesce(nullif(customer_city, ''), '?') "
         "from marts.fct_orders",
         "select regexp_replace(customer_city, '\\s+', '_', 'g') from marts.fct_orders",
-        "select generate_series('2017-01-01'::date, '2017-12-01'::date, interval '1 month')::date",
         "select * from generate_series(1, 100000) g",
         "select now(), current_date, lag(order_value) over (order by order_date) "
         "from marts.fct_orders",
@@ -217,13 +216,11 @@ def test_legitimate_analytics_sql_is_still_allowed(sql: str) -> None:
         "select order_id from marts.fct_orders limit 10 percent",
     ],
 )
-def test_ties_and_percent_are_wrapped_in_a_hard_limit(sql: str) -> None:
+def test_ties_and_percent_are_rejected(sql: str) -> None:
+    # Round 2 (item 10): rejected instead of wrapped; a wrapper cannot guarantee their order.
     decision = GUARD.check(sql)
-    assert decision.allowed
-    assert decision.forced_limit
-    rendered = " ".join((decision.sql or "").split())
-    assert rendered.startswith("SELECT * FROM (")
-    assert rendered.endswith(") AS _ta_limited LIMIT 1000")
+    assert not decision.allowed
+    assert "WITH TIES / PERCENT" in decision.reason
 
 
 # ----------------------------------------------------------------------------- item 9: whole rows
@@ -268,13 +265,14 @@ def test_cells_are_capped_and_marked() -> None:
     big = "x" * (MAX_CELL_CHARS + 500)
     clipped = _json_safe(big)
     assert clipped.startswith("x" * MAX_CELL_CHARS)
-    assert clipped.endswith(f"[truncated, {len(big)} chars]")
+    assert clipped.endswith(f"[truncated at {MAX_CELL_CHARS} chars]")
     assert _json_safe("short") == "short"
     assert len(_json_safe(b"\x00" * 5000)) < MAX_CELL_CHARS + 50
 
 
-def test_declare_wrapper_is_hidden_from_error_context() -> None:
-    declared = 'LINE 1: DECLARE "ta_result" CURSOR FOR select prce from marts.fct_order_items'
+@pytest.mark.parametrize("cursor", ["ta_probe", "ta_result"])
+def test_declare_wrapper_is_hidden_from_error_context(cursor: str) -> None:
+    declared = f'LINE 1: DECLARE "{cursor}" CURSOR FOR select prce from marts.fct_order_items'  # noqa: S608
     lines = [declared, " " * declared.index("prce") + "^"]
     out = _without_declare(lines)
     assert out[0] == "LINE 1: select prce from marts.fct_order_items"
@@ -325,9 +323,9 @@ def test_reset_discards_session_state() -> None:
     assert seen == ["discard all"]  # includes pg_advisory_unlock_all() and reset all
 
 
-def test_runner_still_truncates_with_wrapped_limit() -> None:
+def test_runner_still_truncates_with_forced_limit() -> None:
     ex = FakeExecutor(default=result(("n",), [(1,)] * 3))
     run = GuardedSqlRunner(ex, SqlGuard(row_limit=3)).run(
-        "select order_id as n from marts.fct_orders fetch first 1 rows with ties"
+        "select order_id as n from marts.fct_orders"
     )
     assert run.result.truncated

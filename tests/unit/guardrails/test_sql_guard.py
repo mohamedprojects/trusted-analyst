@@ -195,9 +195,9 @@ def test_runner_guards_then_executes() -> None:
 def test_runner_marks_forced_limit_truncation() -> None:
     small = SqlGuard(row_limit=2)
     ex = FakeExecutor(default=result(("n",), [(1,), (2,)]))
-    run = GuardedSqlRunner(ex, small).run("select n from marts.dim_date")
+    run = GuardedSqlRunner(ex, small).run("select year from marts.dim_date")
     assert run.result.truncated
-    explicit = GuardedSqlRunner(ex, small).run("select n from marts.dim_date limit 2")
+    explicit = GuardedSqlRunner(ex, small).run("select year from marts.dim_date limit 2")
     assert not explicit.result.truncated
 
 

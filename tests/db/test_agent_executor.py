@@ -78,7 +78,9 @@ def test_runs_as_analyst_ro_in_a_read_only_transaction(executor: PostgresExecuto
     user, read_only, timeout, search_path = r.rows[0]
     assert user == "analyst_ro" == executor.role
     assert read_only == "on"
-    assert timeout == "10s"
+    # One deadline per query: the timeout is re-set to the time left before every statement.
+    remaining_ms = int(timeout.removesuffix("ms")) if timeout.endswith("ms") else 10_000
+    assert 8_000 < remaining_ms <= 10_000, timeout
     assert search_path == "marts"
 
 
@@ -193,21 +195,161 @@ def test_huge_cells_are_clipped_and_huge_results_refused(executor: PostgresExecu
     r = executor.execute("select repeat('x', 10000000) as big", row_limit=10)
     cell = r.rows[0][0]
     assert len(cell) < MAX_CELL_CHARS + 60
-    assert cell.endswith("[truncated, 10000000 chars]")
+    assert cell.endswith(f"[truncated at {MAX_CELL_CHARS} chars]")
     with pytest.raises(SqlExecutionError, match="larger than 5 MB"):
         executor.execute(
             "select repeat('x', 1999) as c from generate_series(1, 5000)", row_limit=10_000
         )
 
 
-def test_with_ties_is_bounded_end_to_end(executor: PostgresExecutor) -> None:
+def test_with_ties_is_refused_end_to_end(executor: PostgresExecutor) -> None:
     runner = GuardedSqlRunner(executor, SqlGuard(row_limit=1000))
-    run = runner.run(
-        "select order_id, order_status from marts.fct_orders "
-        "order by is_delivered desc fetch first 1 rows with ties"
+    with pytest.raises(GuardrailViolation, match="WITH TIES"):
+        runner.run(
+            "select order_id, order_status from marts.fct_orders "
+            "order by is_delivered desc fetch first 1 rows with ties"
+        )
+
+
+# ----------------------------------------------------------------------------- round 2
+
+_RSS_CHILD = r"""
+import os, sys
+from trusted_analyst.config import Settings
+from trusted_analyst.contracts import LLMProvider
+from trusted_analyst.guardrails import PostgresExecutor
+
+def peak_mb():
+    if sys.platform == "win32":
+        import ctypes, ctypes.wintypes as w
+        class PMC(ctypes.Structure):
+            _fields_ = [("cb", w.DWORD), ("PageFaultCount", w.DWORD),
+                        ("PeakWorkingSetSize", ctypes.c_size_t),
+                        ("WorkingSetSize", ctypes.c_size_t)] + [
+                        (f"f{i}", ctypes.c_size_t) for i in range(6)]
+        k = ctypes.WinDLL("kernel32")
+        k.GetCurrentProcess.restype = w.HANDLE
+        f = k.K32GetProcessMemoryInfo
+        f.argtypes = [w.HANDLE, ctypes.POINTER(PMC), w.DWORD]
+        p = PMC(); p.cb = ctypes.sizeof(p)
+        f(k.GetCurrentProcess(), ctypes.byref(p), p.cb)
+        return p.PeakWorkingSetSize / 1e6
+    import resource
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e3
+
+ex = PostgresExecutor(Settings(llm_provider=LLMProvider.FAKE), max_connections=1)
+ex.execute("select 1", row_limit=1)
+base = peak_mb()
+for sql in (
+    "select lpad('', 30000000, 'x') as a from generate_series(1, 10)",
+    "select rpad('', 30000000, 'y') as b from generate_series(1, 10)",
+    "select string_agg(lpad('', 1000000, 'x'), '') as c from generate_series(1, 60)",
+    "select (10::numeric ^ 130000) as d from generate_series(1, 20)",
+):
+    r = ex.execute(sql, row_limit=1000)
+    assert all(len(str(v)) < 2100 for row in r.rows for v in row)
+ex.close()
+print(round(peak_mb() - base, 1))
+"""
+
+
+def test_client_memory_is_bounded_before_the_caps(executor: PostgresExecutor) -> None:
+    """Huge cells are cut server-side: peak RSS stays well under 100 MB above the baseline."""
+    import subprocess
+    import sys
+
+    proc = subprocess.run(  # noqa: S603 - fixed argv: this interpreter
+        [sys.executable, "-c", _RSS_CHILD],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
     )
-    assert run.result.row_count == 1000
-    assert run.result.truncated  # tens of thousands of ties, capped
+    assert proc.returncode == 0, proc.stderr[-800:]
+    growth_mb = float(proc.stdout.strip().splitlines()[-1])
+    assert growth_mb < 100, growth_mb
+
+
+def test_one_deadline_covers_every_fetch() -> None:
+    ex = PostgresExecutor(_settings(sql_statement_timeout_s=2), max_connections=1)
+    try:
+        start = time.perf_counter()
+        with pytest.raises(SqlExecutionError) as info:
+            ex.execute(
+                "select g, pg_sleep(case when g in (1, 51, 101, 151) then 1.2 else 0 end) "
+                "from generate_series(1, 200) g",
+                row_limit=1000,
+            )
+        elapsed = time.perf_counter() - start
+        assert info.value.timed_out
+        assert elapsed < 3.5, elapsed  # 4 x 1.2 s of sleeps across batches, one 2 s deadline
+        assert ex.execute("select 1 as ok", row_limit=1).rows == ((1,),)  # connection reusable
+    finally:
+        ex.close()
+
+
+def test_values_round_trip_exactly_through_the_wrapper(executor: PostgresExecutor) -> None:
+    import datetime as dt
+
+    r = executor.execute(
+        "select 3::int8 as i, 1234.56::numeric(12, 2) as m, 0.1234567::numeric as r, "
+        "1.5::float8 as f, date '2017-01-01' as d, timestamp '2017-01-01 10:00' as ts, "
+        'true as b, \'abc\' as t, null::numeric as n, 1 as dup, 2 as dup, 7 as "we""ird"',
+        row_limit=5,
+    )
+    assert r.columns == ("i", "m", "r", "f", "d", "ts", "b", "t", "n", "dup", "dup", 'we"ird')
+    assert r.rows == (
+        (
+            3,
+            1234.56,
+            0.1234567,
+            1.5,
+            dt.date(2017, 1, 1),
+            dt.datetime(2017, 1, 1, 10),
+            True,
+            "abc",
+            None,
+            1,
+            2,
+            7,
+        ),
+    )
+
+
+def test_order_by_survives_the_bounding_wrapper(executor: PostgresExecutor) -> None:
+    r = executor.execute(
+        "select order_id, order_value from marts.fct_orders order by order_value desc, order_id "
+        "limit 300",
+        row_limit=1000,
+    )
+    keys = [(-v, o) for o, v in r.rows]
+    assert keys == sorted(keys)
+    assert r.row_count == 300
+
+
+def test_wide_results_and_trailing_semicolons(executor: PostgresExecutor) -> None:
+    cols = ", ".join(f"{i} as c{i}" for i in range(201))
+    with pytest.raises(SqlExecutionError, match="at most 200"):
+        executor.execute(f"select {cols}", row_limit=1)
+    assert executor.execute("select 1 as one ;\n", row_limit=1).rows == ((1,),)
+
+
+def test_new_guard_rules_against_the_warehouse(executor: PostgresExecutor) -> None:
+    runner = GuardedSqlRunner(executor, SqlGuard(row_limit=1000))
+    for sql in (
+        "select o.to_jsonb from marts.fct_orders o limit 1",
+        "select user",
+        "select pg_catalog.lower('A')",
+        "select length(lpad('x', 50000000, 'y'))",
+        "with recursive r(n) as (select 1 union all select n + 1 from r) select count(*) from r",
+        "select count(*) from generate_series(1, 100000) a cross join generate_series(1, 100000) b",
+    ):
+        with pytest.raises(GuardrailViolation):
+            runner.run(sql)
+    run = runner.run(
+        "select is_valid_order, count(*) as n from marts.fct_orders group by 1 order by 1"
+    )
+    assert run.result.row_count >= 1
 
 
 def test_catalog_leak_queries_from_review_are_blocked(executor: PostgresExecutor) -> None:

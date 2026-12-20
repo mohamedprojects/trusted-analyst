@@ -196,7 +196,7 @@ class FakeSemantic:
         if self.compile_error is not None:
             raise self.compile_error
         self.compiled.append(query)
-        cols = ", ".join(query.metrics)
+        cols = ", ".join(f"count(order_id) as {m}" for m in query.metrics)
         return f'select {cols} from "trusted_analyst"."marts"."fct_orders" as metric_query'  # noqa: S608
 
     def query(self, query: MetricQuery) -> tuple[str, QueryResult]:  # pragma: no cover - unused

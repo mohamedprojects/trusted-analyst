@@ -208,7 +208,7 @@ def test_injection_inside_rows_is_passed_as_data(make_agent: MakeAgent) -> None:
 
 
 def _db_error() -> SqlExecutionError:
-    return SqlExecutionError('column "prce" does not exist')
+    return SqlExecutionError("division by zero")
 
 
 def test_repair_retries_use_the_db_error(make_agent: MakeAgent) -> None:
@@ -220,15 +220,15 @@ def test_repair_retries_use_the_db_error(make_agent: MakeAgent) -> None:
 
     h = make_agent(
         [
-            tool_turn("run_sql", {"sql": "select sum(prce) from marts.fct_order_items"}),
+            tool_turn("run_sql", {"sql": "select sum(price) / 0 from marts.fct_order_items"}),
             after_error,
             submit("r1"),
         ],
-        executor=FakeExecutor(responses={"prce": _db_error(), "price": result(("gmv",), [(1.0,)])}),
+        executor=FakeExecutor(responses={"/ 0": _db_error(), "price": result(("gmv",), [(1.0,)])}),
     )
     a = ask(h)
     assert a.status is AnswerStatus.ANSWERED
-    assert 'column "prce" does not exist' in captured[0]
+    assert "database error: division by zero" in captured[0]
     assert "2 attempt(s) left" in captured[0]
     assert [tc.attempt for tc in a.tool_calls] == [1, 2]
     assert a.tool_calls[0].error
@@ -237,7 +237,7 @@ def test_repair_retries_use_the_db_error(make_agent: MakeAgent) -> None:
 
 
 def test_retry_budget_is_enforced(make_agent: MakeAgent) -> None:
-    bad = {"sql": "select prce from marts.fct_order_items"}
+    bad = {"sql": "select price / 0 from marts.fct_order_items"}
     h = make_agent(
         [
             tool_turn("run_sql", bad),
@@ -256,7 +256,7 @@ def test_retry_budget_is_enforced(make_agent: MakeAgent) -> None:
 
 
 def test_retries_disabled_allows_a_single_attempt(make_agent: MakeAgent) -> None:
-    bad = {"sql": "select prce from marts.fct_order_items"}
+    bad = {"sql": "select price / 0 from marts.fct_order_items"}
     captured: list[str] = []
 
     def second(messages: Sequence[Mapping[str, Any]]) -> RawTurn:
@@ -430,7 +430,7 @@ def test_sanity_warnings_lower_confidence(make_agent: MakeAgent) -> None:
 def test_rows_are_capped(make_agent: MakeAgent) -> None:
     rows = [(i,) for i in range(ROWS_IN_ANSWER_CAP + 50)]
     h = make_agent(
-        [tool_turn("run_sql", {"sql": "select n from marts.dim_date"}), submit("r1")],
+        [tool_turn("run_sql", {"sql": "select year as n from marts.dim_date"}), submit("r1")],
         executor=FakeExecutor(default=result(("n",), rows)),
     )
     a = ask(h)
@@ -641,7 +641,7 @@ def test_semantic_answer_lists_only_executed_metrics(make_agent: MakeAgent) -> N
 
 def test_guardrail_blocks_do_not_consume_repair_retries(make_agent: MakeAgent) -> None:
     pii = {"sql": "select customer_unique_id from marts.dim_customers"}
-    bad = {"sql": "select prce from marts.fct_order_items"}
+    bad = {"sql": "select price / 0 from marts.fct_order_items"}
     good = {"sql": "select sum(price) as gmv from marts.fct_order_items"}
     h = make_agent(
         [
@@ -651,7 +651,7 @@ def test_guardrail_blocks_do_not_consume_repair_retries(make_agent: MakeAgent) -
             tool_turn("run_sql", good),
             submit("r1"),
         ],
-        executor=FakeExecutor(responses={"prce": _db_error(), "price": result(("gmv",), [(1.0,)])}),
+        executor=FakeExecutor(responses={"/ 0": _db_error(), "price": result(("gmv",), [(1.0,)])}),
     )
     a = ask(h)
     # 1 block + 2 DB errors used to exhaust the shared budget of 3; now the repair still runs.
@@ -710,3 +710,27 @@ def test_semantic_failure_mid_question_switches_to_raw_sql(make_agent: MakeAgent
     assert a.query_path is QueryPath.RAW_SQL
     assert any("semantic layer failed during this question" in n for n in a.assumptions)
     assert "not a governed metric" not in a.confidence.reason
+
+
+def test_unknown_column_is_a_repairable_error_not_a_guardrail_block(make_agent: MakeAgent) -> None:
+    captured: list[str] = []
+
+    def after_error(messages: Sequence[Mapping[str, Any]]) -> RawTurn:
+        captured.append(last_tool_results(messages)[0]["content"])
+        return tool_turn("run_sql", {"sql": "select sum(price) as gmv from marts.fct_order_items"})
+
+    h = make_agent(
+        [
+            tool_turn("run_sql", {"sql": "select sum(prce) from marts.fct_order_items"}),
+            after_error,
+            submit("r1"),
+        ],
+        executor=FakeExecutor(default=result(("gmv",), [(1.0,)])),
+    )
+    a = ask(h)
+    assert a.status is AnswerStatus.ANSWERED
+    assert captured[0].startswith("query error: column does not resolve")
+    assert "nothing ran" in captured[0]
+    assert "2 attempt(s) left" in captured[0]  # repair budget, not the block budget
+    assert [tc.blocked_by_guardrail for tc in a.tool_calls] == [False, False]
+    assert len(h.executor.executed) == 1  # the typo never reached the database
