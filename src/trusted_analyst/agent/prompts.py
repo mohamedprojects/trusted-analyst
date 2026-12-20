@@ -30,9 +30,16 @@ class PromptSet:
     semantic_off: str
     classify: str
 
-    def system(self, *, use_semantic_layer: bool, row_limit: int) -> str:
+    def system(
+        self, *, use_semantic_layer: bool, row_limit: int, max_guardrail_blocks: int = 2
+    ) -> str:
         section = self.semantic_on if use_semantic_layer else self.semantic_off
-        return render(self.system_template, semantic_section=section, row_limit=str(row_limit))
+        return render(
+            self.system_template,
+            semantic_section=section,
+            row_limit=str(row_limit),
+            max_guardrail_blocks=str(max_guardrail_blocks),
+        )
 
 
 def render(template: str, **values: str) -> str:

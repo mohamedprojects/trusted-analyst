@@ -72,7 +72,8 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class ModelPrice:
-    """USD per million tokens. `cache_write` is the 5-minute cache write (what we send)."""
+    """USD per million tokens. `cache_write` is the 5-minute cache write, `cache_write_1h` the
+    1-hour one (billed from the response's `usage.cache_creation` split)."""
 
     input: float
     output: float
@@ -86,6 +87,7 @@ class ModelPrice:
     long_output: float | None = None
     long_cache_read: float | None = None
     long_cache_write: float | None = None
+    long_cache_write_1h: float | None = None
 
 
 # The ONE place model ids map to prices. First-party Anthropic API, USD per MTok:
@@ -109,6 +111,7 @@ PRICES_PER_MTOK: Final[Mapping[str, ModelPrice]] = {
         long_output=2.50,
         long_cache_read=0.05,
         long_cache_write=0.625,
+        long_cache_write_1h=1.00,
     ),
     "claude-haiku-4-5": ModelPrice(1.00, 5.00, 0.10, 1.25, 2.00),
     "claude-opus-5": ModelPrice(5.00, 25.00, 0.50, 6.25, 10.00),
@@ -118,8 +121,9 @@ PRICES_PER_MTOK: Final[Mapping[str, ModelPrice]] = {
     "claude-sonnet-5": ModelPrice(2.00, 10.00, 0.20, 2.50, 4.00),
     "claude-sonnet-4-6": ModelPrice(3.00, 15.00, 0.30, 3.75, 6.00),
 }
-# Suffixes that still name the same model: a date snapshot, or a provider version tag.
-_ID_SUFFIX: Final = re.compile(r"^(-\d{8}|[@:].*|-v\d+(:\d+)?)$")
+# Suffixes that still name the same model: a date snapshot, optionally followed by a provider
+# version tag (`-20251001-v1:0`), a bare version tag, or an `@` / `:` provider qualifier.
+_ID_SUFFIX: Final = re.compile(r"^(-\d{8}(-v\d+(:\d+)?)?|[@:].*|-v\d+(:\d+)?)$")
 _warned_unpriced: set[str] = set()
 
 # Models that accept `output_config.effort` (Claude 4.6+ generation).
@@ -156,8 +160,13 @@ def estimate_cost_usd(
     output_tokens: int,
     cache_read_tokens: int = 0,
     cache_write_tokens: int = 0,
+    cache_write_1h_tokens: int = 0,
 ) -> float:
-    """USD for one call. `input_tokens` excludes cache reads/writes (Anthropic usage semantics)."""
+    """USD for one call. `input_tokens` excludes cache reads/writes (Anthropic usage semantics).
+
+    `cache_write_tokens` is ALL cache writes; `cache_write_1h_tokens` is the part of it written
+    with the 1-hour TTL (billed at the 1h rate, the rest at the 5-minute rate).
+    """
     price = price_for(model)
     if price is None:
         if model not in _warned_unpriced:
@@ -166,17 +175,21 @@ def estimate_cost_usd(
         return 0.0
     prompt_total = input_tokens + cache_read_tokens + cache_write_tokens
     p_in, p_out = price.input, price.output
-    p_read, p_write = price.cache_read, price.cache_write
+    p_read, p_write, p_write_1h = price.cache_read, price.cache_write, price.cache_write_1h
     if price.long_context_threshold is not None and prompt_total > price.long_context_threshold:
         p_in = price.long_input if price.long_input is not None else p_in
         p_out = price.long_output if price.long_output is not None else p_out
         p_read = price.long_cache_read if price.long_cache_read is not None else p_read
         p_write = price.long_cache_write if price.long_cache_write is not None else p_write
+        if price.long_cache_write_1h is not None:
+            p_write_1h = price.long_cache_write_1h
+    write_1h = min(max(cache_write_1h_tokens, 0), cache_write_tokens)
     cost = (
         input_tokens * p_in
         + output_tokens * p_out
         + cache_read_tokens * p_read
-        + cache_write_tokens * p_write
+        + (cache_write_tokens - write_1h) * p_write
+        + write_1h * p_write_1h
     )
     return round(cost / 1_000_000, 8)
 
@@ -248,7 +261,8 @@ class RawTurn:
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
-    cache_write_tokens: int = 0
+    cache_write_tokens: int = 0  # all cache writes (5-minute + 1-hour)
+    cache_write_1h_tokens: int = 0  # the 1-hour part of cache_write_tokens
 
 
 def _summarise_for_trace(messages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -307,6 +321,7 @@ class BaseLLMClient:
             output_tokens=turn.output_tokens,
             cache_read_tokens=turn.cache_read_tokens,
             cache_write_tokens=turn.cache_write_tokens,
+            cache_write_1h_tokens=turn.cache_write_1h_tokens,
         )
 
     # -- public API ------------------------------------------------------------
@@ -478,7 +493,21 @@ class AnthropicLLMClient(BaseLLMClient):
             output_tokens=int(usage.output_tokens or 0),
             cache_read_tokens=int(getattr(usage, "cache_read_input_tokens", 0) or 0),
             cache_write_tokens=int(getattr(usage, "cache_creation_input_tokens", 0) or 0),
+            cache_write_1h_tokens=_cache_write_1h(usage),
         )
+
+
+def _cache_write_1h(usage: Any) -> int:
+    """1-hour cache writes from `usage.cache_creation.ephemeral_1h_input_tokens` (0 if absent)."""
+    creation = getattr(usage, "cache_creation", None)
+    if creation is None:
+        return 0
+    value = (
+        creation.get("ephemeral_1h_input_tokens")
+        if isinstance(creation, dict)
+        else getattr(creation, "ephemeral_1h_input_tokens", 0)
+    )
+    return int(value or 0)
 
 
 def _block_to_dict(block: Any) -> dict[str, Any]:

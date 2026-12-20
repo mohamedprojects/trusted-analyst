@@ -397,7 +397,9 @@ class TrustedAnalystAgent:
         for _turn in range(max_turns):
             # Recomputed every turn: a mid-question semantic-layer failure switches to raw SQL.
             system = run.prompts.system(
-                use_semantic_layer=run.semantic_tools, row_limit=self.runner.row_limit
+                use_semantic_layer=run.semantic_tools,
+                row_limit=self.runner.row_limit,
+                max_guardrail_blocks=self._allowed_guardrail_blocks(run),
             )
             tools = tool_definitions(use_semantic_layer=run.semantic_tools)
             exposed = {t["name"] for t in tools}
@@ -684,6 +686,7 @@ class TrustedAnalystAgent:
         *,
         blocked: bool,
         attempt: int,
+        kind: str | None = None,
     ) -> tuple[_ToolOutcome, ToolCall]:
         if blocked:
             run.guardrail_blocks += 1
@@ -702,7 +705,7 @@ class TrustedAnalystAgent:
             guidance = "No attempts left: call submit_answer (unanswerable if nothing answers it)."
         else:
             guidance = "Retries are disabled: call submit_answer now."
-        kind = "blocked by guardrail" if blocked else "database error"
+        kind = kind or ("blocked by guardrail" if blocked else "database error")
         call = ToolCall(
             name=tool,
             input=tool_input,
@@ -734,6 +737,17 @@ class TrustedAnalystAgent:
             try:
                 sql_run: SqlRun = self.runner.run(sql, enable_guardrails=enable_guardrails)
             except GuardrailViolation as exc:
+                if exc.repairable:  # unknown column: a typo, repaired like a database error
+                    span.update(error=str(exc), metadata={"blocked_by_guardrail": False})
+                    return self._failure(
+                        run,
+                        tool,
+                        tool_input,
+                        "; ".join(exc.violations) + " (checked before running; nothing ran)",
+                        blocked=False,
+                        attempt=attempt,
+                        kind="query error",
+                    )
                 span.update(error=str(exc), metadata={"blocked_by_guardrail": True})
                 return self._failure(
                     run, tool, tool_input, "; ".join(exc.violations), blocked=True, attempt=attempt
