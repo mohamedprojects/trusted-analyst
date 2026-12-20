@@ -100,7 +100,9 @@ def test_writes_fail_even_without_the_guardrail(executor: PostgresExecutor, sql:
     with pytest.raises(SqlExecutionError) as info:
         executor.execute(sql, row_limit=10)
     msg = info.value.message.lower()
-    assert "read-only" in msg or "permission denied" in msg
+    # The server-side cursor (DECLARE ... CURSOR FOR) only accepts SELECT / VALUES, so writes are
+    # refused before they run; the read-only transaction and role privileges are further layers.
+    assert any(k in msg for k in ("syntax error", "read-only", "permission denied")), msg
 
 
 def test_set_config_cannot_lift_read_only(executor: PostgresExecutor) -> None:

@@ -6,8 +6,10 @@ from trusted_analyst.guardrails.sql_guard import (
     GuardDecision,
     GuardrailViolation,
     SqlGuard,
+    is_allowed_function,
     is_denied_function,
     is_pii_identifier,
+    precheck_sql,
 )
 
 __all__ = [
@@ -18,6 +20,8 @@ __all__ = [
     "SqlExecutionError",
     "SqlGuard",
     "SqlRun",
+    "is_allowed_function",
     "is_denied_function",
     "is_pii_identifier",
+    "precheck_sql",
 ]
