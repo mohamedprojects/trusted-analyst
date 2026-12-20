@@ -14,6 +14,7 @@ other grains as dates), orders the rows deterministically and applies the limit.
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 import re
 import threading
@@ -204,8 +205,9 @@ class MetricFlowCompiler:
             path = self.manifest_path
             if path is None or not path.is_file():
                 self._error = SemanticLayerUnavailable(
-                    f"semantic manifest not found at {path}; run `make semantic` "
-                    "(dbt parse writes dbt/target/semantic_manifest.json)"
+                    f"semantic manifest not found at {path}; generate it with "
+                    "`uv run dbt parse --project-dir dbt --profiles-dir dbt` "
+                    "(writes dbt/target/semantic_manifest.json, no database needed)"
                 )
                 raise self._error
             try:
@@ -221,24 +223,42 @@ class MetricFlowCompiler:
                     f"metricflow is not installed ({exc.name}); `uv sync --extra data`"
                 )
                 raise self._error from exc
-            manifest = parse_manifest_from_dbt_generated_manifest(
-                manifest_json_string=path.read_text(encoding="utf-8")
-            )
-            self._engine = MetricFlowEngine(
-                semantic_manifest_lookup=SemanticManifestLookup(manifest),
-                sql_client=_CompileOnlySqlClient(),
-            )
+            try:
+                manifest = parse_manifest_from_dbt_generated_manifest(
+                    manifest_json_string=path.read_text(encoding="utf-8")
+                )
+                self._engine = MetricFlowEngine(
+                    semantic_manifest_lookup=SemanticManifestLookup(manifest),
+                    sql_client=_CompileOnlySqlClient(),
+                )
+            except Exception as exc:  # corrupt or incompatible manifest: fail once, stay failed
+                self._error = SemanticLayerUnavailable(
+                    f"semantic manifest could not be loaded: {type(exc).__name__}"
+                )
+                raise self._error from exc
             logger.info("MetricFlow engine loaded from %s", path)
             return self._engine
+
+    @property
+    def loadable(self) -> bool:
+        """Cheap: loaded already, or not failed yet with a manifest and MetricFlow installed.
+
+        Does not import MetricFlow (seconds); a load failure later flips this to False.
+        """
+        if self._engine is not None:
+            return True
+        if self._error is not None:
+            return False
+        path = self.manifest_path
+        if path is None or not path.is_file():
+            return False
+        return importlib.util.find_spec("metricflow") is not None
 
     def warm_up(self) -> bool:
         try:
             self._load()
         except SemanticLayerUnavailable as exc:
             logger.warning("semantic layer unavailable: %s", exc)
-            return False
-        except Exception as exc:  # pragma: no cover - corrupt manifest etc.
-            logger.warning("semantic layer failed to load: %s", type(exc).__name__)
             return False
         return True
 

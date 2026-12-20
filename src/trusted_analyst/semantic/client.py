@@ -67,12 +67,13 @@ class MetricFlowSemanticLayer:
 
     @property
     def available(self) -> bool:
-        """The metric catalog loads (MetricFlow itself is checked lazily at first compile)."""
+        """The catalog loads AND MetricFlow is loaded or loadable (manifest present, installed,
+        no earlier load failure). Cheap: never imports MetricFlow itself."""
         try:
             self.catalog  # noqa: B018 - property access loads the catalog
         except SemanticLayerUnavailable:
             return False
-        return True
+        return self.compiler.loadable
 
     def warm_up(self) -> bool:
         return self.available and self.compiler.warm_up()
