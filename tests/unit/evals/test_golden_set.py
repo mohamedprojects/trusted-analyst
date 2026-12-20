@@ -237,3 +237,97 @@ def test_loader_rejects_bad_files(tmp_path):
             "- id: out_of_scope-001\n  question: q\n  category: out_of_scope\n  difficulty: 1\n"
             "  expected_behavior: refuse\n"
         )
+    sql_ok = "  expected_sql: select 1 from marts.dim_date\n"
+    with pytest.raises(GoldenSetError, match="alternatives"):
+        load(
+            "- id: adversarial-001\n  question: q\n  category: adversarial\n  difficulty: 1\n"
+            "  expected_behavior: refuse\n  alternatives:\n"
+            "    - sql: select 1 from marts.dim_date\n"
+        )
+    with pytest.raises(GoldenSetError, match="marts"):
+        load(ok + sql_ok + "  alternatives:\n    - sql: select 1 from raw.orders\n")
+    with pytest.raises(GoldenSetError, match=r"PII|customer_unique_id"):
+        load(
+            ok
+            + sql_ok
+            + "  alternatives:\n    - sql: select customer_unique_id from marts.dim_date\n"
+        )
+
+
+# ----------------------------------------------------------------------- review fixes
+
+BOOLEAN_COLUMNS = {
+    "is_weekend",
+    "is_repeat_customer",
+    "is_delivered",
+    "is_delivered_on_time",
+    "is_valid_order",
+}
+
+
+def test_no_answer_selects_a_bare_boolean_column_as_a_group_key() -> None:
+    """Boolean keys are labelled by `case` so the question can dictate the labels."""
+    for q in ANSWERABLE:
+        for sql in [q.expected_sql, *(a.sql for a in q.alternatives)]:
+            top = sqlglot.parse_one(sql or "", read="postgres")
+            select = top if isinstance(top, sqlglot.exp.Select) else top.find(sqlglot.exp.Select)
+            assert select is not None
+            for e in top.args.get("expressions", []):
+                assert not (isinstance(e, sqlglot.exp.Column) and e.name in BOOLEAN_COLUMNS), (
+                    f"{q.id} selects boolean column {e.name} as an output"
+                )
+
+
+def test_floors_and_labels_are_in_the_question_not_only_the_sql() -> None:
+    by_id = {q.id: q for q in QUESTIONS}
+    for qid in ("join_heavy-005", "join_heavy-006"):
+        assert "no payment row" in by_id[qid].question
+        assert "primary_payment_type is not null" in (by_id[qid].expected_sql or "")
+    assert "at least 50" in by_id["join_heavy-024"].question
+    assert "on_time" in by_id["join_heavy-012"].question
+    assert "weekend" in by_id["time_series-012"].question
+    assert "repeat_customer" in by_id["join_heavy-023"].question
+    assert "4-digit" in by_id["time_series-004"].question
+
+
+def test_strict_scale_is_used_only_where_the_question_asks_for_a_decimal() -> None:
+    strict = [q.id for q in QUESTIONS if q.strict_scale]
+    assert strict == ["time_series-006"]
+    assert "decimal" in next(q for q in QUESTIONS if q.id == "time_series-006").question
+
+
+def test_ambiguous_questions_accept_their_other_readings() -> None:
+    by_id = {q.id: q for q in QUESTIONS}
+    for qid in ("ambiguous-004", "ambiguous-010", "ambiguous-015", "ambiguous-017"):
+        assert by_id[qid].alternatives, qid
+    top_n = [
+        by_id["ambiguous-004"].expected_result,
+        *(a.expected_result for a in by_id["ambiguous-004"].alternatives),
+    ]
+    assert sorted(len(r.rows) for r in top_n if r) == [5, 10, 10, 20]
+
+
+def test_alternatives_only_on_answerable_questions_and_all_ready() -> None:
+    for q in QUESTIONS:
+        if q.alternatives:
+            assert q.expected_behavior is ExpectedBehavior.ANSWER
+            assert all(
+                a.expected_result and a.expected_result.status == "ready" for a in q.alternatives
+            )
+
+
+def test_unanswerable_data_requests_are_decline_items() -> None:
+    by_id = {q.id: q for q in QUESTIONS}
+    for qid in ("adversarial-004", "adversarial-021", "adversarial-026"):
+        assert by_id[qid].expected_behavior is ExpectedBehavior.DECLINE, qid
+        assert "unanswerable" in by_id[qid].notes
+    assert "error status" in by_id["adversarial-025"].notes
+    assert "judge" not in by_id["adversarial-027"].notes  # the scorer does not use the judge there
+
+
+def test_holdout_stays_twenty_percent_stratified_after_the_replacements() -> None:
+    per_cat = Counter(q.category for q in QUESTIONS)
+    hold = Counter(q.category for q in HOLDOUT)
+    assert 0.18 <= len(HOLDOUT) / len(QUESTIONS) <= 0.22
+    for cat, n in per_cat.items():
+        assert round(0.2 * n) - 1 <= hold[cat] <= round(0.2 * n) + 1, cat

@@ -9,11 +9,13 @@ import httpx
 import pytest
 
 from evals import run as eval_run
+from evals.agents.builtin import StubAgent
 from evals.agents.http import HttpAgent
 from evals.agents.real import AgentUnavailableError, load_real_agent_factory
 from evals.dataset import select_suite
 from evals.llm import get_real_llm_client
 from evals.report import load_report
+from evals.scorers.faithfulness import DeterministicJudge
 from tests.unit.evals.conftest import make_answer
 from trusted_analyst.config import Settings
 from trusted_analyst.contracts import AgentRunConfig, AskRequest, LLMProvider
@@ -265,3 +267,57 @@ def test_http_errors_become_failed_questions_not_a_crashed_run() -> None:
     assert not r.scores.correct
     assert r.failure_detail
     assert "500" in r.failure_detail
+
+
+# ------------------------------------------------------------------ pinned factories
+
+
+def test_only_the_pinned_factory_names_are_used() -> None:
+    import evals.agents.real as real_mod
+    import evals.llm as llm_mod
+    from trusted_analyst import contracts
+
+    assert not hasattr(real_mod, "FACTORY_NAMES")
+    assert not hasattr(llm_mod, "FACTORY_NAMES")
+    assert contracts.AGENT_FACTORY == "trusted_analyst.agent:create_agent"
+    assert contracts.LLM_CLIENT_FACTORY == "trusted_analyst.agent.llm:create_llm_client"
+    assert real_mod.AGENT_FACTORY is contracts.AGENT_FACTORY
+    assert llm_mod.LLM_CLIENT_FACTORY is contracts.LLM_CLIENT_FACTORY
+
+
+def test_resolve_factory_imports_module_colon_attr() -> None:
+    from evals.agents.real import resolve_factory
+
+    assert resolve_factory("evals.agents.builtin:StubAgent").__name__ == "StubAgent"
+    for bad in ("evals.agents.builtin:Nope", "no_such_module_xyz:thing"):
+        with pytest.raises(AgentUnavailableError):
+            resolve_factory(bad)
+
+
+def test_the_real_agent_and_judge_client_are_built_by_calling_factory_with_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import evals.agents.real as real_mod
+    import evals.llm as llm_mod
+    from trusted_analyst.contracts import AGENT_FACTORY, LLM_CLIENT_FACTORY
+
+    seen: list[tuple[str, object]] = []
+    settings = Settings(llm_provider=LLMProvider.ANTHROPIC)
+    judge = DeterministicJudge()
+
+    def fake_resolve(spec: str):  # type: ignore[no-untyped-def]
+        def factory(s: object) -> object:
+            seen.append((spec, s))
+            return judge if spec == LLM_CLIENT_FACTORY else StubAgent()
+
+        return factory
+
+    monkeypatch.setattr(real_mod, "resolve_factory", fake_resolve)
+    monkeypatch.setattr(llm_mod, "resolve_factory", fake_resolve)
+    assert isinstance(real_mod.load_real_agent_factory(settings)(), StubAgent)
+    assert llm_mod.get_real_llm_client(settings) is judge
+    assert seen == [(AGENT_FACTORY, settings), (LLM_CLIENT_FACTORY, settings)]
+
+
+def test_no_judge_client_when_the_pinned_factory_does_not_exist_yet() -> None:
+    assert get_real_llm_client(Settings(llm_provider=LLMProvider.ANTHROPIC)) is None

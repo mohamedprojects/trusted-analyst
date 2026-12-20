@@ -280,3 +280,40 @@ def test_normalise_and_jsonable() -> None:
     assert to_jsonable(date(2017, 1, 2)) == "2017-01-02"
     assert to_jsonable(datetime(2017, 1, 2, 3, 4, 5, 6)) == "2017-01-02T03:04:05"
     assert to_jsonable(None) is None
+
+
+def _answer_from_fixture(columns, rows):
+    return make_answer(
+        columns=tuple(columns),
+        rows=tuple(dict(zip(columns, r, strict=True)) for r in rows),
+        sql="select 1",
+    )
+
+
+def test_committed_fixtures_fail_when_every_year_or_count_is_shifted() -> None:
+    from evals.dataset import load_golden
+
+    by_id = load_golden("all").by_id()
+    year_questions = ["time_series-004", "time_series-022", "time_series-020", "join_heavy-010"]
+    for qid in year_questions:
+        q = by_id[qid]
+        exp = q.expected_result
+        assert exp is not None
+        assert score_execution(q, _answer_from_fixture(exp.columns, exp.rows)).match, qid
+        year_col = next(i for i, c in enumerate(exp.columns) if "year" in c)
+        shifted = [tuple(v + 1 if i == year_col else v for i, v in enumerate(r)) for r in exp.rows]
+        assert not score_execution(q, _answer_from_fixture(exp.columns, shifted)).match, qid
+
+
+def test_committed_count_fixtures_fail_when_off_by_one() -> None:
+    from evals.dataset import load_golden
+
+    by_id = load_golden("all").by_id()
+    for qid in ("aggregation-001", "aggregation-010", "aggregation-014", "aggregation-011"):
+        q = by_id[qid]
+        exp = q.expected_result
+        assert exp is not None
+        (n,) = exp.rows[0]
+        assert isinstance(n, int), qid
+        off = _answer_from_fixture(exp.columns, [(n + 1,)])
+        assert not score_execution(q, off).match, qid
