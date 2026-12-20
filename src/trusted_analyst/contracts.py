@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
 
-CONTRACTS_VERSION = "0.2.0"
+CONTRACTS_VERSION = "0.2.1"
 
 
 class _Model(BaseModel):
@@ -433,7 +433,7 @@ class AgentRunConfig(_Model):
 class AskRequest(_Model):
     question: str = Field(min_length=1, max_length=2_000)
     config: AgentRunConfig = AgentRunConfig()
-    session_id: str | None = None
+    session_id: str | None = Field(default=None, max_length=128)
 
 
 class Confidence(_Model):

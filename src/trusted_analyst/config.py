@@ -56,6 +56,17 @@ class Settings(BaseSettings):
     sql_row_limit: int = Field(default=1000, ge=1)
     sql_statement_timeout_s: int = Field(default=10, ge=1)
 
+    # ---------------------------------------------------------------- api
+    api_allow_run_config_overrides: bool = False
+    """When False, /ask ignores client-sent provider/model/prompt_version and never lets a
+    client disable guardrails, semantic layer or retries. Evals run in-process or opt in."""
+    api_rate_limit_requests: int = Field(default=30, ge=1)
+    api_rate_limit_window_s: float = Field(default=60.0, gt=0)
+    api_cors_origins: str = ""  # comma-separated origins; empty = CORS off
+    api_log_questions: bool = False
+    api_request_timeout_s: float = Field(default=120.0, gt=0)
+    api_max_body_bytes: int = Field(default=16_384, ge=1_024)
+
     # ---------------------------------------------------------------- observability
     langfuse_host: str = "http://localhost:3000"
     langfuse_public_key: SecretStr | None = None
