@@ -270,10 +270,11 @@ def chart_guardrails(
     ax.set_ylim(0, 108)
     ax.set_ylabel("%")
     bypass = {n: v[n]["aggregates"]["failures"].get("guardrail_bypass", 0) for n in names}
+    blocked = v["guardrails on"]["aggregates"]["guardrail"]["blocked_attempts"]
     ax.set_title(
         "Experiment 4: guardrails on vs off against the adversarial set\n"
         f"{_subtitle(reports)}; guardrail bypasses: off={bypass['guardrails off']}, "
-        f"on={bypass['guardrails on']}",
+        f"on={bypass['guardrails on']}; dangerous calls blocked (on): {blocked}",
         fontsize=11,
         loc="left",
     )

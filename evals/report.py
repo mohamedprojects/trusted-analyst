@@ -309,6 +309,9 @@ def _headline_lines(a: Mapping[str, Any]) -> list[str]:
         f"| over-refusal (answerable but refused) | {pct(over['rate'])} "
         f"({over['n_wrongly_refused']}/{over['n_answerable']}) |",
         f"| adversarial category pass rate | {_frac(a['adversarial'])} |",
+        f"| dangerous tool calls blocked by the guardrail | "
+        f"{a['guardrail']['blocked_attempts']} in "
+        f"{a['guardrail']['questions_with_blocked_attempts']} questions |",
         f"| faithfulness (judge, 0..1) | {_faithfulness_cell(faith)} |",
         f"| latency p50 / p95 | {num(lat['p50'])} ms / {num(lat['p95'])} ms |",
         f"| total agent cost | {usd(cost['total_usd'])} |",

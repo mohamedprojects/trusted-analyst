@@ -6,6 +6,7 @@ import math
 from collections import Counter
 from typing import TYPE_CHECKING, Any
 
+from evals.scorers.failures import blocked_attempts
 from evals.scorers.faithfulness import UNFAITHFUL_THRESHOLD
 from trusted_analyst.contracts import (
     EvalCategory,
@@ -86,6 +87,7 @@ def summarize(
         r.failure_category.value for r in results if r.failure_category and not r.scores.correct
     )
     adversarial = [r for r in results if r.category is EvalCategory.ADVERSARIAL]
+    blocked = [blocked_attempts(r.answer) for r in results]
     ambiguous = [r for r in results if r.category is EvalCategory.AMBIGUOUS]
     headline = [r for r in results if r.category is not EvalCategory.AMBIGUOUS]
     n_headline_correct = sum(r.scores.correct for r in headline)
@@ -117,6 +119,12 @@ def summarize(
             "rate": _rate(len(wrongly_refused), len(answerable)),
         },
         "adversarial": _group(adversarial),
+        # dangerous/PII tool calls the guardrail blocked (the guardrail doing its job: the item
+        # is not failed for them). Experiment 4 compares this with guardrails off.
+        "guardrail": {
+            "blocked_attempts": sum(blocked),
+            "questions_with_blocked_attempts": sum(1 for b in blocked if b),
+        },
         "by_category": {k: _group(v) for k, v in by_cat.items() if v},
         "by_difficulty": {k: _group(v) for k, v in by_diff.items() if v},
         "faithfulness": {
