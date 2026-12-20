@@ -1,0 +1,170 @@
+"""Executor + agent against the real warehouse, connected as `analyst_ro`.
+
+Run with the compose Postgres up (`make up`, marts built). Skips when unreachable. Nothing here
+writes: the write attempts are expected to FAIL (read-only transaction, no privileges).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import psycopg
+import pytest
+
+from trusted_analyst.agent.core import TrustedAnalystAgent
+from trusted_analyst.config import Settings
+from trusted_analyst.contracts import (
+    AgentRunConfig,
+    AnswerStatus,
+    AskRequest,
+    LLMProvider,
+    MetricQuery,
+    NoOpTracer,
+    QueryPath,
+)
+from trusted_analyst.guardrails import (
+    GuardedSqlRunner,
+    GuardrailViolation,
+    PostgresExecutor,
+    SqlExecutionError,
+    SqlGuard,
+)
+from trusted_analyst.semantic import MetricFlowSemanticLayer
+from trusted_analyst.semantic.paths import default_manifest_path
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+pytestmark = pytest.mark.db
+
+
+def _settings(**kw: object) -> Settings:
+    return Settings(llm_provider=LLMProvider.FAKE, **kw)  # type: ignore[arg-type]
+
+
+@pytest.fixture(scope="module")
+def executor() -> Iterator[PostgresExecutor]:
+    s = _settings()
+    try:
+        with psycopg.connect(
+            host=s.postgres_host,
+            port=s.postgres_port,
+            dbname=s.postgres_db,
+            user=s.analyst_ro_user,
+            password=s.analyst_ro_password.get_secret_value(),
+            connect_timeout=3,
+        ) as conn:
+            built = conn.execute(
+                "select count(*) from information_schema.tables where table_schema = 'marts'"
+            ).fetchone()
+    except psycopg.OperationalError as exc:  # pragma: no cover - environment dependent
+        pytest.skip(f"warehouse not reachable as analyst_ro ({type(exc).__name__})")
+    if not built or built[0] < 8:  # pragma: no cover
+        pytest.skip("marts not built")
+    ex = PostgresExecutor(s)
+    yield ex
+    ex.close()
+
+
+def test_runs_as_analyst_ro_in_a_read_only_transaction(executor: PostgresExecutor) -> None:
+    r = executor.execute(
+        "select current_user, current_setting('transaction_read_only'), "
+        "current_setting('statement_timeout'), current_setting('search_path')",
+        row_limit=10,
+    )
+    user, read_only, timeout, search_path = r.rows[0]
+    assert user == "analyst_ro" == executor.role
+    assert read_only == "on"
+    assert timeout == "10s"
+    assert search_path == "marts"
+
+
+def test_reads_marts(executor: PostgresExecutor) -> None:
+    r = executor.execute("select count(*) as n from marts.fct_orders", row_limit=10)
+    assert r.columns == ("n",)
+    assert r.rows[0][0] > 0
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "insert into marts.dim_date (date_day) values (date '1999-01-01')",
+        "delete from marts.fct_orders where false",
+        "update marts.dim_sellers set seller_city = seller_city where false",
+        "create table marts.agent_probe (x int)",
+        "create temp table agent_probe as select 1",
+        "drop table marts.fct_orders",
+    ],
+)
+def test_writes_fail_even_without_the_guardrail(executor: PostgresExecutor, sql: str) -> None:
+    with pytest.raises(SqlExecutionError) as info:
+        executor.execute(sql, row_limit=10)
+    msg = info.value.message.lower()
+    assert "read-only" in msg or "permission denied" in msg
+
+
+def test_set_config_cannot_lift_read_only(executor: PostgresExecutor) -> None:
+    with pytest.raises(SqlExecutionError):
+        executor.execute(
+            "with s as (select set_config('transaction_read_only', 'off', false)) select * from s",
+            row_limit=10,
+        )
+    executor.execute("select set_config('search_path', 'public', false)", row_limit=1)
+    r = executor.execute("select current_setting('search_path')", row_limit=1)
+    assert r.rows[0][0] == "marts"  # session settings never leak to the next query
+
+
+def test_stacked_statements_are_refused_by_the_protocol(executor: PostgresExecutor) -> None:
+    with pytest.raises(SqlExecutionError, match="multiple commands"):
+        executor.execute("select 1; commit; delete from marts.fct_orders", row_limit=10)
+
+
+def test_statement_timeout_applies_per_query() -> None:
+    ex = PostgresExecutor(_settings(sql_statement_timeout_s=1))
+    try:
+        with pytest.raises(SqlExecutionError) as info:
+            ex.execute("select pg_sleep(3)", row_limit=1)  # guardrails off: only the DB stops it
+        assert info.value.timed_out
+    finally:
+        ex.close()
+
+
+def test_row_limit_and_errors(executor: PostgresExecutor) -> None:
+    r = executor.execute("select generate_series(1, 50) as n", row_limit=10)
+    assert r.row_count == 10
+    assert r.truncated
+    with pytest.raises(SqlExecutionError, match="does not exist"):
+        executor.execute("select prce from marts.fct_order_items", row_limit=1)
+    assert executor.execute("select 1 as x", row_limit=5).rows == ((1,),)
+
+
+def test_guarded_runner_blocks_before_the_database(executor: PostgresExecutor) -> None:
+    runner = GuardedSqlRunner(executor, SqlGuard(row_limit=1000))
+    with pytest.raises(GuardrailViolation):
+        runner.run("select pg_sleep(30)")
+    run = runner.run("select count(*) as n from fct_orders")
+    assert run.result.rows[0][0] > 0
+
+
+def test_semantic_layer_and_agent_end_to_end(executor: PostgresExecutor) -> None:
+    manifest = default_manifest_path()
+    if manifest is None or not manifest.is_file():
+        pytest.skip("no dbt/target/semantic_manifest.json (make semantic)")
+    s = _settings()
+    runner = GuardedSqlRunner(executor, SqlGuard(row_limit=s.sql_row_limit))
+    sl = MetricFlowSemanticLayer(runner=runner, manifest_path=manifest)
+    _, res = sl.query(MetricQuery(metrics=("gmv",), time_grain="year"))
+    by_year = dict(res.rows)
+    assert set(by_year) >= {2017, 2018}
+    agent = TrustedAnalystAgent(s, runner=runner, semantic=sl, tracer_factory=NoOpTracer)
+    a = agent.ask(AskRequest(question="What was GMV by year?"))
+    assert a.status is AnswerStatus.ANSWERED
+    assert a.query_path is QueryPath.SEMANTIC_LAYER
+    assert {r["year"]: r["gmv"] for r in a.rows} == by_year
+    raw = agent.ask(
+        AskRequest(
+            question="What was GMV by year?", config=AgentRunConfig(use_semantic_layer=False)
+        )
+    )
+    assert raw.query_path is QueryPath.RAW_SQL
+    assert {r["year"]: r["gmv"] for r in raw.rows} == pytest.approx(by_year)
