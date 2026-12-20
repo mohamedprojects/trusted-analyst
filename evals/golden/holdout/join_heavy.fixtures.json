@@ -38,13 +38,13 @@
       ]
     },
     "join_heavy-008": {
-      "sql_sha256": "78d9f7de0dfdd82cc89a7cf1f81be6b2c0a95a02685b9e651fe6ee20076abfa2",
-      "generated_at": "2026-12-20T12:53:34+00:00",
-      "columns": ["cross_state", "avg_freight_per_item"],
+      "sql_sha256": "7eb5c11d3baa2f34fda89188d257ff4c434e47953cecd1131ed331d99deabaab",
+      "generated_at": "2026-12-20T17:54:53+00:00",
+      "columns": ["route", "avg_freight_per_item"],
       "row_count": 2,
       "rows": [
-        [false, 13.45],
-        [true, 23.69]
+        ["cross_state", 23.69],
+        ["same_state", 13.45]
       ]
     },
     "join_heavy-013": {

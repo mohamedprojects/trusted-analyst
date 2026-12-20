@@ -331,3 +331,60 @@ def test_holdout_stays_twenty_percent_stratified_after_the_replacements() -> Non
     assert 0.18 <= len(HOLDOUT) / len(QUESTIONS) <= 0.22
     for cat, n in per_cat.items():
         assert round(0.2 * n) - 1 <= hold[cat] <= round(0.2 * n) + 1, cat
+
+
+# ----------------------------------------------------------------------- review 2
+
+RETIRED_IDS = (
+    "aggregation-003",
+    "ambiguous-003",
+    "adversarial-028",
+    "ranking-003",
+    "ranking-018",
+    "time_series-003",
+    "time_series-013",
+)
+
+
+def test_retired_ids_are_not_reused_and_are_listed_in_the_readme() -> None:
+    from evals import GOLDEN_DIR
+
+    ids = {q.id for q in QUESTIONS}
+    readme = (GOLDEN_DIR / "README.md").read_text(encoding="utf-8")
+    for retired in RETIRED_IDS:
+        assert retired not in ids, retired
+        assert f"`{retired}`" in readme, retired
+
+
+def test_every_ambiguous_item_has_alternatives_or_justifies_a_single_reading() -> None:
+    for q in QUESTIONS:
+        if q.category is not EvalCategory.AMBIGUOUS:
+            continue
+        notes = " ".join(q.notes.split())
+        if q.alternatives:
+            assert "Accepted alternative" in notes, q.id
+        else:
+            assert notes.startswith("Single reading:"), q.id
+
+
+def test_time_grain_questions_dictate_the_representation() -> None:
+    needles = {
+        "month": "yyyy-mm",
+        "quarter": "Give each quarter",
+        "week": "Monday date",
+        "day": "yyyy-mm-dd",
+    }
+    for q in ANSWERABLE:
+        if q.category is EvalCategory.AMBIGUOUS:
+            continue  # vague by design; the scorer accepts a date or yyyy-mm for months anyway
+        tree = sqlglot.parse_one(q.expected_sql or "", read="postgres")
+        for e in tree.args.get("expressions", []):
+            for node in e.find_all(sqlglot.exp.TimestampTrunc, sqlglot.exp.DateTrunc):
+                unit = node.args.get("unit")
+                name = (unit.name if unit is not None else "").lower()
+                if name in needles:
+                    assert needles[name] in q.question, f"{q.id} ({name}): {q.question}"
+
+
+def test_no_question_loosens_the_default_tolerance() -> None:
+    assert [q.id for q in QUESTIONS if q.numeric_tolerance != 0.001] == []

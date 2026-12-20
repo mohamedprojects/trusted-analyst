@@ -1,7 +1,7 @@
 # Time series: results indexed by a time grain. Order metrics are attributed to the purchase date.
 # Data covers 2016-09-04 .. 2018-10-17; 2017-01 .. 2018-08 are the only fully populated months.
 - id: time_series-001
-  question: What was the GMV for each month of 2017?
+  question: What was the GMV for each month of 2017? Give each month as yyyy-mm.
   category: time_series
   difficulty: 1
   expected_sql: |
@@ -12,10 +12,11 @@
       and extract(year from order_date) = 2017
     group by 1
     order by 1
-  notes: 12 rows. Month may be returned as a date (first of month), a timestamp or yyyy-mm text.
+  notes: >
+    12 rows. Month may be returned as a date (first of month), a timestamp or yyyy-mm text.
 
 - id: time_series-002
-  question: How many orders were placed in each month of 2018?
+  question: How many orders were placed in each month of 2018? Give each month as yyyy-mm.
   category: time_series
   difficulty: 1
   expected_sql: |
@@ -40,7 +41,7 @@
     order by 1
 
 - id: time_series-005
-  question: Which month had the most orders, and how many were there?
+  question: Which month had the most orders, and how many were there? Give each month as yyyy-mm.
   category: time_series
   difficulty: 1
   expected_sql: |
@@ -75,7 +76,7 @@
     The question fixes the scale (decimal fraction), so percent-scaled answers are wrong here.
 
 - id: time_series-007
-  question: What was the average order value in each month of 2017?
+  question: What was the average order value in each month of 2017? Give each month as yyyy-mm.
   category: time_series
   difficulty: 2
   expected_sql: |
@@ -88,7 +89,7 @@
     order by 1
 
 - id: time_series-009
-  question: What was the average review score by month of purchase during 2017?
+  question: What was the average review score by month of purchase during 2017? Give each month as yyyy-mm.
   category: time_series
   difficulty: 2
   expected_sql: |
@@ -101,7 +102,7 @@
   notes: Review metrics are attributed to the purchase date of the reviewed order.
 
 - id: time_series-010
-  question: How many new customers made their first order in each month of 2017?
+  question: How many new customers made their first order in each month of 2017? Give each month as yyyy-mm.
   category: time_series
   difficulty: 2
   expected_sql: |
@@ -154,7 +155,7 @@
   notes: "24 rows; timestamps are in the warehouse's naive (local Brazil) time."
 
 - id: time_series-015
-  question: What was the cumulative GMV at the end of each month of 2017?
+  question: What was the cumulative GMV at the end of each month of 2017? Give each month as yyyy-mm.
   category: time_series
   difficulty: 3
   order_sensitive: true
@@ -173,7 +174,7 @@
   notes: Running total that starts at January 2017 (2016 is not included).
 
 - id: time_series-016
-  question: What was the average delivery time in days, by purchase month, from January to August 2018?
+  question: What was the average delivery time in days, by purchase month, from January to August 2018? Give each month as yyyy-mm.
   category: time_series
   difficulty: 2
   expected_sql: |
@@ -186,7 +187,7 @@
     order by 1
 
 - id: time_series-017
-  question: How many orders were canceled in each month of 2017?
+  question: How many orders were canceled in each month of 2017? Give each month as yyyy-mm.
   category: time_series
   difficulty: 2
   expected_sql: |
@@ -197,10 +198,11 @@
       and extract(year from order_date) = 2017
     group by 1
     order by 1
-  notes: Months without cancellations are absent, which is acceptable (all months of 2017 have some).
+  notes: >
+    Months without cancellations are absent, which is acceptable (all months of 2017 have some).
 
 - id: time_series-019
-  question: What was the freight ratio in each quarter of 2017 and 2018?
+  question: What was the freight ratio in each quarter of 2017 and 2018? Give each quarter as its first day or as yyyy-Qn, for example 2017-Q2.
   category: time_series
   difficulty: 3
   expected_sql: |
@@ -228,7 +230,7 @@
   notes: H1 means January through June.
 
 - id: time_series-021
-  question: Which single day had the highest GMV, and what was it?
+  question: Which single day had the highest GMV, and what was it? Give the day as yyyy-mm-dd.
   category: time_series
   difficulty: 2
   expected_sql: |
@@ -252,7 +254,7 @@
     order by 1
 
 - id: time_series-024
-  question: What was the average number of items per order in each quarter of 2017?
+  question: What was the average number of items per order in each quarter of 2017? Give each quarter as its first day or as yyyy-Qn, for example 2017-Q2.
   category: time_series
   difficulty: 2
   expected_sql: |
@@ -265,7 +267,7 @@
     order by 1
 
 - id: time_series-025
-  question: How many orders were placed per week during November 2017? Use ISO weeks starting on Monday.
+  question: How many orders were placed per week during November 2017? Use ISO weeks starting on Monday. Give each week by its Monday date as yyyy-mm-dd.
   category: time_series
   difficulty: 3
   expected_sql: |
@@ -275,10 +277,12 @@
     where order_date >= date '2017-11-01' and order_date < date '2017-12-01'
     group by 1
     order by 1
-  notes: Weeks are labelled by their Monday; the first week starts on 2017-10-30 and includes only November days.
+  notes: >
+    Weeks are labelled by their Monday; the first week starts on 2017-10-30 and includes only
+    November days.
 
 - id: time_series-026
-  question: Which quarter had the highest GMV?
+  question: Which quarter had the highest GMV? Give each quarter as its first day or as yyyy-Qn, for example 2017-Q2.
   category: time_series
   difficulty: 1
   expected_sql: |
@@ -291,7 +295,7 @@
     limit 1
 
 - id: time_series-027
-  question: How many reviews were created in each month of 2018, by the date the review survey was created?
+  question: How many reviews were created in each month of 2018, by the date the review survey was created? Give each month as yyyy-mm.
   category: time_series
   difficulty: 2
   expected_sql: |
@@ -301,4 +305,7 @@
     where extract(year from review_created_at) = 2018
     group by 1
     order by 1
-  notes: The question explicitly asks for the review creation date, overriding the default purchase-date attribution.
+  notes: >
+    The question explicitly asks for the review creation date, overriding the default purchase-
+    date attribution.
+

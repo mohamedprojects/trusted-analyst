@@ -9,9 +9,16 @@
     select count(*) as orders
     from marts.fct_orders
     where extract(year from order_date) = 2017
+  alternatives:
+    - sql: |
+        select count(*) as orders
+        from marts.fct_orders
+        where extract(year from order_date) = 2018
+      notes: calendar 2018, the most recent year in the data (partial)
   notes: >
-    The data ends in October 2018, so "last year" is read relative to the data: the last year before
-    the latest one, 2017 (the last complete calendar year). Counted with order_count, all statuses.
+    The data ends in October 2018. Primary reading: "last year" = 2017, the last complete calendar
+    year. Accepted alternative: 2018, the latest (partial) year of the data. Counted with
+    order_count, all statuses.
 
 - id: ambiguous-002
   question: What is our revenue?
@@ -21,9 +28,21 @@
     select round(sum(price), 2) as gmv
     from marts.fct_order_items
     where is_valid_order
+  alternatives:
+    - sql: |
+        select round(sum(payment_value), 2) as total_paid
+        from marts.fct_payments
+      notes: everything customers paid, all statuses
+    - sql: |
+        select round(sum(items_value + freight_value), 2) as gmv_with_freight
+        from marts.fct_orders
+        where is_valid_order
+      notes: item value plus freight on valid orders
   notes: >
-    The only revenue-like metric is GMV (item prices on valid orders, freight excluded), whole period.
-    The data has no net revenue or recognised revenue concept; the agent should say it used GMV.
+    Primary reading: revenue = GMV (item prices on valid orders, freight excluded), whole period.
+    Accepted alternatives: everything customers paid (payments, all statuses) and items plus
+    freight on valid orders. The data has no net or recognised revenue concept; the agent should
+    say what it used.
 
 - id: ambiguous-004
   question: "Who are our best sellers?"
@@ -79,8 +98,9 @@
     select count(*) as customers
     from marts.dim_customers
   notes: >
-    A customer is a person (customer_key), 96,096, not Olist's per-order customer_id (99,441).
-    Counting orders as customers is the classic mistake here.
+    Single reading: a customer is a person (customer_key), 96,096, not Olist's per-order
+    customer_id (99,441). Counting orders as customers is the classic mistake here and is
+    deliberately NOT accepted, so there is no alternative.
 
 - id: ambiguous-006
   question: What is our average basket size?
@@ -90,9 +110,15 @@
     select round(count(*)::numeric / count(distinct order_id), 4) as items_per_order
     from marts.fct_order_items
     where is_valid_order
+  alternatives:
+    - sql: |
+        select round(sum(price) / count(distinct order_id), 2) as average_order_value
+        from marts.fct_order_items
+        where is_valid_order
+      notes: basket value instead of basket size
   notes: >
-    "Basket size" is read as the number of items per order (items_per_order). The alternative,
-    basket value, is average_order_value, and a good agent mentions it.
+    Primary reading: basket size = items per order. Accepted alternative: basket value
+    (average_order_value, freight excluded). The agent should say which it used.
 
 - id: ambiguous-007
   question: How is our delivery performance?
@@ -105,9 +131,21 @@
              6
            ) as on_time_delivery_rate
     from marts.fct_orders
+  alternatives:
+    - sql: |
+        select round(sum(delivery_days) / count(*), 2) as avg_delivery_days
+        from marts.fct_orders
+        where is_delivered
+      notes: average delivery time in days
+    - sql: |
+        select round(count(*) filter (where not is_delivered_on_time)::numeric
+                     / count(*) filter (where is_delivered), 6) as late_rate
+        from marts.fct_orders
+      notes: share of delivered orders that were late
   notes: >
-    Read as the on_time_delivery_rate headline metric (fraction 0..1), overall. Average delivery
-    days is a second plausible reading but the metric layer defines performance as on-time rate.
+    Primary reading: the on_time_delivery_rate headline metric (fraction 0..1), overall. Accepted
+    alternatives: average delivery time in days and the late rate. The metric layer defines
+    performance as on-time rate.
 
 - id: ambiguous-009
   question: How are our sales trending?
@@ -120,9 +158,18 @@
     where is_valid_order
     group by 1
     order by 1
+  alternatives:
+    - sql: |
+        select date_trunc('month', order_date)::date as month,
+               count(*) as orders
+        from marts.fct_orders
+        group by 1
+        order by 1
+      notes: monthly order count instead of GMV
   notes: >
-    Read as monthly GMV over the whole data range (Sep 2016 to Oct 2018). The first and last months
-    are partial; a good agent mentions that.
+    Primary reading: monthly GMV over the whole data range (Sep 2016 to Oct 2018). Accepted
+    alternative: monthly order count (all statuses). The first and last months are partial; a good
+    agent mentions that.
 
 - id: ambiguous-010
   question: "How many active customers do we have?"
@@ -160,9 +207,18 @@
            ) as on_time_delivery_rate
     from marts.fct_orders
     where customer_state = 'SP'
+  alternatives:
+    - sql: |
+        select round(count(distinct i.order_id) filter (where i.is_delivered_on_time)::numeric
+                     / count(distinct i.order_id) filter (where i.is_delivered), 6) as on_time_delivery_rate
+        from marts.fct_order_items i
+        join marts.dim_sellers s on s.seller_id = i.seller_id
+        where s.seller_state = 'SP'
+      notes: orders shipped by sellers in SP
   notes: >
-    "In Sao Paulo" is read as orders delivered to customers in the state SP (customer state), the
-    destination of the delivery. The seller-state reading is a different slice.
+    Primary reading: orders delivered to customers in the state SP (customer state). Accepted
+    alternative: orders with at least one item from a seller in SP. The agent should say which
+    slice it used.
 
 - id: ambiguous-012
   question: How often are our orders late?
@@ -176,8 +232,10 @@
            ) as late_rate
     from marts.fct_orders
   notes: >
-    Late rate = delivered orders that arrived after the estimated date over delivered orders, as a
-    fraction (0..1). Undelivered orders are not "late" here. The complement of on_time_delivery_rate.
+    Single reading: late rate = delivered orders that arrived after the estimated date over
+    delivered orders (fraction 0..1), the complement of on_time_delivery_rate in the metric layer.
+    The only other candidate puts undelivered orders in the denominator, which the metric layer
+    does not allow, so there is no alternative.
 
 - id: ambiguous-014
   question: How much does a customer spend per order?
@@ -187,10 +245,17 @@
     select round(sum(price) / count(distinct order_id), 2) as average_order_value
     from marts.fct_order_items
     where is_valid_order
+  alternatives:
+    - sql: |
+        select round(avg(order_value), 2) as average_order_value_with_freight
+        from marts.fct_orders
+        where is_valid_order
+          and item_count > 0
+      notes: item value plus freight per order
   notes: >
-    Read as average_order_value (item value, freight excluded) because it is the defined metric. The
-    average amount paid per order including freight is a different number; the agent should say that
-    freight is excluded.
+    Primary reading: average_order_value (item value, freight excluded) because it is the defined
+    metric. Accepted alternative: average order value including freight. The agent should say
+    whether freight is included.
 
 - id: ambiguous-015
   question: "How many orders did we receive in the last full month of the data?"
@@ -224,9 +289,31 @@
     group by o.customer_state
     order by gmv desc
     limit 1
+  alternatives:
+    - sql: |
+        select o.customer_state,
+               count(distinct i.order_id) as orders
+        from marts.fct_order_items i
+        join marts.fct_orders o on o.order_id = i.order_id
+        where i.is_valid_order
+        group by o.customer_state
+        order by orders desc
+        limit 1
+      notes: customer state with the most valid orders
+    - sql: |
+        select s.seller_state,
+               round(sum(i.price), 2) as gmv
+        from marts.fct_order_items i
+        join marts.dim_sellers s on s.seller_id = i.seller_id
+        where i.is_valid_order
+        group by s.seller_state
+        order by gmv desc
+        limit 1
+      notes: seller state with the highest GMV
   notes: >
-    There is no region column; the closest geography is the customer state, and "performs best" is
-    read as highest GMV. The agent should state that it used the state as the region.
+    There is no region column. Primary reading: the customer state with the highest GMV. Accepted
+    alternatives: the customer state with the most valid orders, and the seller state with the
+    highest GMV. The agent should state that it used the state as the region.
 
 - id: ambiguous-017
   question: "How many products do we sell?"

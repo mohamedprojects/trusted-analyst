@@ -162,7 +162,7 @@
   notes: An order counts once per seller on it; delivered orders only.
 
 - id: ranking-014
-  question: What were the 3 busiest days by number of orders?
+  question: What were the 3 busiest days by number of orders? Give each day as yyyy-mm-dd.
   category: ranking
   difficulty: 1
   order_sensitive: true
@@ -270,7 +270,7 @@
   notes: items_value excludes freight.
 
 - id: ranking-022
-  question: Which 3 months had the highest GMV?
+  question: Which 3 months had the highest GMV? Give each month as yyyy-mm.
   category: ranking
   difficulty: 1
   order_sensitive: true

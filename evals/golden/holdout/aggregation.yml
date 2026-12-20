@@ -1,15 +1,5 @@
 # HOLDOUT SPLIT: never tune prompts, retrieval, examples or code on these questions.
 # Run only with `python -m evals.run --suite holdout` at milestones.
-- id: aggregation-003
-  question: What is the 95th percentile of delivery time in days for delivered orders?
-  category: aggregation
-  difficulty: 2
-  expected_sql: |
-    select round((percentile_cont(0.95) within group (order by delivery_days))::numeric, 2) as p95_delivery_days
-    from marts.fct_orders
-    where is_delivered
-  notes: Continuous percentile (linear interpolation) over fractional delivery days.
-
 - id: aggregation-008
   question: What is our overall freight ratio, meaning freight as a fraction of merchandise value?
   category: aggregation
@@ -62,3 +52,13 @@
     from marts.fct_orders
     where is_valid_order
   notes: Main payment method = the payment type carrying the largest amount (primary_payment_type). Denominator is all valid orders.
+
+- id: aggregation-031
+  question: What is the 95th percentile of delivery time in days for delivered orders?
+  category: aggregation
+  difficulty: 2
+  expected_sql: |
+    select round((percentile_cont(0.95) within group (order by delivery_days))::numeric, 2) as p95_delivery_days
+    from marts.fct_orders
+    where is_delivered
+  notes: Continuous percentile (linear interpolation) over fractional delivery days.
