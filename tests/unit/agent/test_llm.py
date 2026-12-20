@@ -351,3 +351,50 @@ def test_factory_builds_each_backend_without_network() -> None:
     oai = build_llm_client(_settings(), LLMProvider.OPENAI_COMPAT)
     assert isinstance(oai, OpenAICompatLLMClient)
     assert oai.model_for(ModelRole.JUDGE) == "claude-opus-5-5"
+
+
+# ----------------------------------------------------------------------------- review item 10
+
+# Verified against the platform pricing page on 2026-12-20 (orchestrator):
+# input / 5m cache write / 1h cache write / cache read / output, USD per MTok.
+VERIFIED = {
+    "claude-opus-5-5": (4.00, 5.00, 8.00, 0.20, 20.00),
+    "claude-sonnet-5-5": (2.00, 2.50, 4.00, 0.10, 10.00),
+    "claude-haiku-5-5": (0.10, 0.125, 0.20, 0.01, 0.50),
+    "claude-haiku-4-5": (1.00, 1.25, 2.00, 0.10, 5.00),
+}
+
+
+@pytest.mark.parametrize("model", sorted(VERIFIED))
+def test_verified_prices_are_pinned(model: str) -> None:
+    p = price_for(model)
+    assert p is not None
+    assert (p.input, p.cache_write, p.cache_write_1h, p.cache_read, p.output) == VERIFIED[model]
+
+
+def test_haiku_long_context_tier_covers_the_whole_request() -> None:
+    p = price_for("claude-haiku-5-5")
+    assert p is not None
+    long_tier = (p.long_input, p.long_cache_write, p.long_cache_read, p.long_output)
+    assert long_tier == (0.50, 0.625, 0.05, 2.50)
+    # cache reads count toward the 100k threshold, and are then billed at the long rate too
+    cost = estimate_cost_usd(
+        "claude-haiku-5-5",
+        input_tokens=10_000,
+        output_tokens=1_000,
+        cache_read_tokens=95_000,
+        cache_write_tokens=0,
+    )
+    assert cost == pytest.approx((10_000 * 0.50 + 1_000 * 2.50 + 95_000 * 0.05) / 1e6)
+
+
+def test_unknown_models_are_never_priced_by_guess(caplog: pytest.LogCaptureFixture) -> None:
+    for model in ("claude-opus-5-9", "claude-sonnet-5-5x", "claude-haiku-6", "gpt-5"):
+        assert price_for(model) is None, model
+    with caplog.at_level("WARNING"):
+        cost = estimate_cost_usd("claude-opus-9-9", input_tokens=10, output_tokens=10)
+    assert cost == 0.0
+    assert "no price for model 'claude-opus-9-9'" in caplog.text
+    # dated snapshots and provider version tags still resolve
+    assert price_for("claude-sonnet-5-5-20261101") == price_for("claude-sonnet-5-5")
+    assert price_for("anthropic.claude-haiku-4-5-v1:0") == price_for("claude-haiku-4-5")

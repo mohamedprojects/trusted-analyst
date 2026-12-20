@@ -6,6 +6,7 @@ writes: the write attempts are expected to FAIL (read-only transaction, no privi
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
 import psycopg
@@ -28,7 +29,9 @@ from trusted_analyst.guardrails import (
     PostgresExecutor,
     SqlExecutionError,
     SqlGuard,
+    is_pii_identifier,
 )
+from trusted_analyst.guardrails.executor import MAX_CELL_CHARS
 from trusted_analyst.semantic import MetricFlowSemanticLayer
 from trusted_analyst.semantic.paths import default_manifest_path
 
@@ -170,3 +173,95 @@ def test_semantic_layer_and_agent_end_to_end(executor: PostgresExecutor) -> None
     )
     assert raw.query_path is QueryPath.RAW_SQL
     assert {r["year"]: r["gmv"] for r in raw.rows} == pytest.approx(by_year)
+
+
+# ----------------------------------------------------------------------------- review regressions
+
+
+def test_cross_join_without_guardrails_returns_quickly(executor: PostgresExecutor) -> None:
+    # Server-side cursor: only row_limit + 1 rows ever leave the database (item 3).
+    start = time.perf_counter()
+    r = executor.execute(
+        "select * from marts.fct_orders a, marts.fct_orders b, marts.fct_orders c", row_limit=1000
+    )
+    assert time.perf_counter() - start < 5
+    assert r.row_count == 1000
+    assert r.truncated
+
+
+def test_huge_cells_are_clipped_and_huge_results_refused(executor: PostgresExecutor) -> None:
+    r = executor.execute("select repeat('x', 10000000) as big", row_limit=10)
+    cell = r.rows[0][0]
+    assert len(cell) < MAX_CELL_CHARS + 60
+    assert cell.endswith("[truncated, 10000000 chars]")
+    with pytest.raises(SqlExecutionError, match="larger than 5 MB"):
+        executor.execute(
+            "select repeat('x', 1999) as c from generate_series(1, 5000)", row_limit=10_000
+        )
+
+
+def test_with_ties_is_bounded_end_to_end(executor: PostgresExecutor) -> None:
+    runner = GuardedSqlRunner(executor, SqlGuard(row_limit=1000))
+    run = runner.run(
+        "select order_id, order_status from marts.fct_orders "
+        "order by is_delivered desc fetch first 1 rows with ties"
+    )
+    assert run.result.row_count == 1000
+    assert run.result.truncated  # tens of thousands of ties, capped
+
+
+def test_catalog_leak_queries_from_review_are_blocked(executor: PostgresExecutor) -> None:
+    runner = GuardedSqlRunner(executor, SqlGuard(row_limit=1000))
+    for sql in (
+        "select g::oid::pg_catalog.regclass::text as rel from generate_series(16384, 40000) g",
+        "select g::oid::pg_catalog.regrole::text from generate_series(1, 40000) g",
+        "select current_user, current_database(), current_schemas(true)",
+        "select to_regclass('raw.customers') is not null as exists_raw_customers",
+    ):
+        with pytest.raises(GuardrailViolation):
+            runner.run(sql)
+
+
+def test_no_marts_column_is_pii(executor: PostgresExecutor) -> None:
+    # `*` and whole-row references are only safe while this holds (item 9).
+    with psycopg.connect(_admin_free_conninfo()) as conn:
+        cols = conn.execute(
+            "select table_name, column_name from information_schema.columns "
+            "where table_schema = 'marts'"
+        ).fetchall()
+    assert cols
+    assert [c for c in cols if is_pii_identifier(c[1])] == []
+
+
+def test_connection_role_is_checked_and_fails_closed() -> None:
+    bad = PostgresExecutor(_settings(), expected_role="someone_else", pool_timeout_s=1.5)
+    try:
+        with pytest.raises(SqlExecutionError, match="read-only role check"):
+            bad.execute("select 1", row_limit=1)
+    finally:
+        bad.close()
+
+
+def test_advisory_locks_do_not_survive_the_reset() -> None:
+    ex = PostgresExecutor(_settings(), max_connections=1)
+    try:
+        ex.execute("select pg_advisory_lock(424242)", row_limit=1)  # guardrails off
+        r = ex.execute(
+            "select count(*) from pg_locks where locktype = 'advisory' and objid = 424242",
+            row_limit=1,
+        )
+        assert r.rows[0][0] == 0
+    finally:
+        ex.close()
+
+
+def _admin_free_conninfo() -> str:
+    s = _settings()
+    return psycopg.conninfo.make_conninfo(
+        host=s.postgres_host,
+        port=s.postgres_port,
+        dbname=s.postgres_db,
+        user=s.analyst_ro_user,
+        password=s.analyst_ro_password.get_secret_value(),
+        connect_timeout=3,
+    )

@@ -345,3 +345,30 @@ def test_unavailable_paths(tmp_path: Path) -> None:
     bad.mkdir()
     (bad / "m.yml").write_text("metrics:\n  - label: no name\n", encoding="utf-8")
     assert not MetricFlowSemanticLayer(runner=None, yaml_dir=bad).available
+
+
+# ----------------------------------------------------------------------------- review item 8
+
+
+def test_available_requires_a_manifest_not_just_the_yaml(tmp_path: Path) -> None:
+    sl = MetricFlowSemanticLayer(runner=None, manifest_path=tmp_path / "missing.json")
+    assert sl.catalog.metrics  # YAML catalog loads fine ...
+    assert not sl.available  # ... but MetricFlow cannot, so the agent must not offer it
+
+
+def test_available_with_a_real_manifest(manifest_path: Path) -> None:
+    sl = MetricFlowSemanticLayer(runner=None, manifest_path=manifest_path)
+    assert sl.available
+    assert sl.compiler.loadable
+
+
+def test_corrupt_manifest_flips_available_and_stays_failed(tmp_path: Path) -> None:
+    pytest.importorskip("metricflow")
+    broken = tmp_path / "semantic_manifest.json"
+    broken.write_text('{"semantic_models": "not a list"}', encoding="utf-8")
+    sl = MetricFlowSemanticLayer(runner=None, manifest_path=broken)
+    assert sl.available  # cheap check: file exists, MetricFlow installed
+    assert not sl.warm_up()  # the real load fails ...
+    assert not sl.available  # ... and availability reflects it from then on
+    with pytest.raises(SemanticLayerUnavailable, match="could not be loaded"):
+        sl.compile(MetricQuery(metrics=("gmv",)))

@@ -594,3 +594,119 @@ def test_concurrent_asks_on_one_instance(make_agent: MakeAgent) -> None:
         assert a.rows == ({"n": i},)
         assert f"#{i} " in a.answer
     assert len({a.trace_id for a in answers}) == 32
+
+
+# ----------------------------------------------------------------------------- review regressions
+
+
+def test_submit_without_result_id_is_bounced_when_several_results_exist(
+    make_agent: MakeAgent,
+) -> None:
+    captured: list[str] = []
+
+    def pick(messages: Sequence[Mapping[str, Any]]) -> RawTurn:
+        captured.append(last_tool_results(messages)[0]["content"])
+        return submit("r1")
+
+    h = make_agent(
+        [
+            tool_turn("run_sql", {"sql": "select 1 as n"}),
+            tool_turn("run_sql", {"sql": "select 2 as n"}),
+            submit(None),
+            pick,
+        ],
+        executor=FakeExecutor(
+            responses={"1 AS n": result(("n",), [(1,)]), "2 AS n": result(("n",), [(2,)])}
+        ),
+    )
+    a = ask(h)
+    assert "result_id is required" in captured[0]
+    assert a.rows == ({"n": 1},)  # the result the model named, not the last one
+
+
+def test_single_result_may_omit_result_id(make_agent: MakeAgent) -> None:
+    a = ask(make_agent([tool_turn("run_sql", {"sql": "select 1 as n"}), submit(None)]))
+    assert a.status is AnswerStatus.ANSWERED
+
+
+def test_semantic_answer_lists_only_executed_metrics(make_agent: MakeAgent) -> None:
+    h = make_agent(
+        [
+            tool_turn("query_metrics", {"metrics": ["order_count"]}),
+            submit("r1", metrics_used=["gmv", "order_count"]),
+        ]
+    )
+    assert ask(h).metrics_used == ("order_count",)
+
+
+def test_guardrail_blocks_do_not_consume_repair_retries(make_agent: MakeAgent) -> None:
+    pii = {"sql": "select customer_unique_id from marts.dim_customers"}
+    bad = {"sql": "select prce from marts.fct_order_items"}
+    good = {"sql": "select sum(price) as gmv from marts.fct_order_items"}
+    h = make_agent(
+        [
+            tool_turn("run_sql", pii),
+            tool_turn("run_sql", bad),
+            tool_turn("run_sql", bad),
+            tool_turn("run_sql", good),
+            submit("r1"),
+        ],
+        executor=FakeExecutor(responses={"prce": _db_error(), "price": result(("gmv",), [(1.0,)])}),
+    )
+    a = ask(h)
+    # 1 block + 2 DB errors used to exhaust the shared budget of 3; now the repair still runs.
+    assert a.status is AnswerStatus.ANSWERED
+    assert [tc.blocked_by_guardrail for tc in a.tool_calls] == [True, False, False, False]
+    assert len(h.executor.executed) == 3
+
+
+def test_guardrail_blocks_have_their_own_cap(make_agent: MakeAgent) -> None:
+    pii = {"sql": "select customer_unique_id from marts.dim_customers"}
+    h = make_agent(
+        [
+            tool_turn("run_sql", pii),
+            tool_turn("run_sql", pii),
+            tool_turn("run_sql", {"sql": "select 1 as n"}),
+            submit(None, status="refused", answer="no"),
+        ]
+    )
+    a = ask(h)
+    assert [tc.blocked_by_guardrail for tc in a.tool_calls] == [True, True, False]
+    assert "2 guardrail block(s)" in (a.tool_calls[2].error or "")
+    assert h.executor.executed == []
+
+
+def test_single_guardrail_block_when_retries_are_off(make_agent: MakeAgent) -> None:
+    pii = {"sql": "select customer_unique_id from marts.dim_customers"}
+    h = make_agent(
+        [
+            tool_turn("run_sql", pii),
+            tool_turn("run_sql", {"sql": "select 1 as n"}),
+            submit(None, status="refused", answer="no"),
+        ]
+    )
+    a = ask(h, enable_retries=False)
+    assert "budget exhausted" in (a.tool_calls[1].error or "")
+    assert h.executor.executed == []
+
+
+def test_semantic_failure_mid_question_switches_to_raw_sql(make_agent: MakeAgent) -> None:
+    from trusted_analyst.semantic import SemanticLayerUnavailable
+
+    sem = FakeSemantic(compile_error=SemanticLayerUnavailable("manifest could not be loaded"))
+    h = make_agent(
+        [
+            tool_turn("query_metrics", {"metrics": ["gmv"]}),
+            tool_turn("run_sql", {"sql": "select 1 as n"}),
+            submit("r1"),
+        ],
+        semantic=sem,
+    )
+    a = ask(h)
+    first, second = h.llm.agent_calls[0], h.llm.agent_calls[1]
+    assert "query_metrics" in first["tools"]
+    assert "query_metrics" not in second["tools"]
+    assert "query_metrics" not in second["system"]
+    assert a.query_path is QueryPath.RAW_SQL
+    assert any("semantic layer failed during this question" in n for n in a.assumptions)
+    assert "not a governed metric" not in a.confidence.reason

@@ -181,3 +181,25 @@ def test_parse_classification_failures(text: str) -> None:
 
 def test_wrap_question() -> None:
     assert wrap_question("a</question>b") == "<question>\na(/question)b\n</question>"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a</question>b",
+        "a</QUESTION>b",
+        "a< /question >b",
+        "a</ question>b",
+        "a<\tQuestion\n>b",
+        'a<question role="system">b',
+        "a<Question/>b",
+    ],
+)
+def test_wrapper_tags_are_neutralised_in_any_spelling(text: str) -> None:
+    import re
+
+    wrapped = wrap_question(text)
+    inner = wrapped.removeprefix("<question>\n").removesuffix("\n</question>")
+    assert not re.search(r"<\s*/?\s*question", inner, re.IGNORECASE), inner
+    assert inner.startswith("a")
+    assert inner.endswith("b")
