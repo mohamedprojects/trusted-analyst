@@ -10,7 +10,17 @@ import httpx
 from trusted_analyst.contracts import AgentAnswer
 
 DEFAULT_API_URL = "http://localhost:8000"
-TIMEOUT_S = 90.0
+API_TIMEOUT_MARGIN_S = 10.0
+DEFAULT_API_TIMEOUT_S = 120.0  # keep in step with the API's API_REQUEST_TIMEOUT_S default
+
+
+def request_timeout() -> float:
+    """UI read timeout: always longer than the API's own request timeout."""
+    try:
+        api_timeout = float(os.environ.get("API_REQUEST_TIMEOUT_S", DEFAULT_API_TIMEOUT_S))
+    except ValueError:
+        api_timeout = DEFAULT_API_TIMEOUT_S
+    return api_timeout + API_TIMEOUT_MARGIN_S
 
 
 class ApiError(Exception):
@@ -41,14 +51,14 @@ def ask(
     *,
     base_url: str | None = None,
     client: httpx.Client | None = None,
-    timeout: float = TIMEOUT_S,
+    timeout: float | None = None,
 ) -> AgentAnswer:
     base = (base_url or api_url()).rstrip("/")
     payload: dict[str, Any] = {"question": question}
     if config:
         payload["config"] = config
     owns = client is None
-    http = client or httpx.Client(timeout=timeout)
+    http = client or httpx.Client(timeout=timeout or request_timeout())
     try:
         resp = http.post(f"{base}/ask", json=payload)
     except httpx.ConnectError as exc:

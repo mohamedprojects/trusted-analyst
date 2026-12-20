@@ -47,5 +47,16 @@ class ApiMetrics:
             registry=self.registry,
         )
 
+        self.abandoned = Counter(
+            "ta_abandoned_asks",
+            "Agent calls that finished after their HTTP request had timed out.",
+            registry=self.registry,
+        )
+        self.abandoned_cost = Counter(
+            "ta_abandoned_cost_usd",
+            "LLM cost in USD of abandoned agent calls.",
+            registry=self.registry,
+        )
+
     def render(self) -> bytes:
         return generate_latest(self.registry)

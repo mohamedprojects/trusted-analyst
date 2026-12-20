@@ -8,6 +8,12 @@ Policy notes
   guardrails, semantic layer and retries forced on). The request still succeeds with HTTP 200 and
   the response carries `X-Config-Overrides: ignored` when something was dropped.
 * Single worker: rate limiter and metrics are per process (see `ratelimit.py`).
+* Proxy headers: uvicorn's default `--proxy-headers` trusts X-Forwarded-For from 127.0.0.1 (which
+  feeds the rate limiter's client key); run behind a proxy that sets it, or pass
+  `--no-proxy-headers`.
+* Concurrency: a `threading.BoundedSemaphore` is held INSIDE the worker thread, so a slot frees
+  only when `agent.ask` returns, even if the request already timed out (those calls are logged
+  and counted as abandoned, with their cost).
 * Tracing: the agent owns its trace; the API passes `answer.trace_id` through untouched.
 """
 
@@ -15,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 import uuid
 from importlib.metadata import PackageNotFoundError, version
@@ -67,9 +74,15 @@ def enforce_run_config(
 ) -> tuple[AgentRunConfig, bool]:
     """Return (config to use, whether client-supplied values were discarded)."""
     if allow_overrides:
+        if not config.enable_guardrails:  # guardrails can never be disabled over HTTP
+            return config.model_copy(update={"enable_guardrails": True}), True
         return config, False
     safe = AgentRunConfig()  # all defaults: Settings values, guardrails/semantic layer/retries on
     return safe, config != safe
+
+
+class _Busy(Exception):  # noqa: N818
+    """All worker slots are taken."""
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -77,7 +90,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     configure_logging()
     metrics = ApiMetrics()
     limiter = RateLimiter(cfg.api_rate_limit_requests, cfg.api_rate_limit_window_s)
-    slots = anyio.Semaphore(MAX_CONCURRENT_ASKS)
+    worker_slots = threading.BoundedSemaphore(MAX_CONCURRENT_ASKS)
 
     app = FastAPI(
         title="TrustedAnalyst API",
@@ -195,15 +208,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response.headers["X-Config-Overrides"] = "ignored"
         body = body.model_copy(update={"config": run_config})
 
-        if slots.value == 0:
-            raise HTTPException(status_code=503, detail="Server is busy. Try again shortly.")
-        started = time.perf_counter()
-        async with slots:
+        abandoned = threading.Event()
+
+        def work() -> AgentAnswer:
+            if not worker_slots.acquire(blocking=False):
+                raise _Busy
             try:
-                with anyio.fail_after(cfg.api_request_timeout_s):
-                    answer = await anyio.to_thread.run_sync(agent.ask, body, abandon_on_cancel=True)
-            except TimeoutError:
-                raise HTTPException(status_code=504, detail="The agent took too long.") from None
+                result = agent.ask(body)
+            finally:
+                worker_slots.release()  # frees only when the agent really returned
+            if abandoned.is_set():  # the request already got its 504
+                metrics.abandoned.inc()
+                metrics.abandoned_cost.inc(max(result.cost_usd, 0.0))
+                log_event(
+                    "abandoned_ask_finished",
+                    logging.WARNING,
+                    request_id=request_id,
+                    cost_usd=result.cost_usd,
+                    status=result.status.value,
+                )
+            return result
+
+        started = time.perf_counter()
+        try:
+            with anyio.fail_after(cfg.api_request_timeout_s):
+                answer = await anyio.to_thread.run_sync(work, abandon_on_cancel=True)
+        except TimeoutError:
+            abandoned.set()
+            raise HTTPException(status_code=504, detail="The agent took too long.") from None
+        except _Busy:
+            raise HTTPException(
+                status_code=503, detail="Server is busy. Try again shortly."
+            ) from None
         answer = answer.model_copy(update={"request_id": request_id})
 
         metrics.answers.labels(answer.status.value).inc()

@@ -117,3 +117,16 @@ def test_examples_are_buttons_and_advanced_panel_follows_policy(
     at = AppTest.from_file(APP, default_timeout=30).run()
     labels = [t.label for t in at.text_input]
     assert labels == ["Prompt version"]  # never a free-text model box
+
+
+def test_failed_health_lookup_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+
+    def failing(**_kw: object) -> None:
+        calls.append(1)
+
+    monkeypatch.setattr(ta_client, "fetch_health", failing)
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    at.run()
+    at.run()
+    assert len(calls) == 1

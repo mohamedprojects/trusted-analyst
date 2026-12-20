@@ -5,6 +5,7 @@ Run: `streamlit run ui/app.py` (API at $API_URL, default http://localhost:8000).
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import streamlit as st
@@ -28,6 +29,9 @@ _CSS = """
 st.markdown(_CSS, unsafe_allow_html=True)
 
 
+HEALTH_RETRY_S = 30.0
+
+
 def _init_state() -> None:
     st.session_state.setdefault("messages", [])
     st.session_state.setdefault("pending", None)
@@ -39,8 +43,13 @@ def _queue_question(question: str) -> None:
 
 def _overrides_allowed() -> bool:
     """Ask the API once per session whether run-config overrides are allowed."""
-    if "health" not in st.session_state or st.session_state["health"] is None:
+    cached = st.session_state.get("health")
+    checked = st.session_state.get("health_checked_at")
+    if cached is None and (
+        checked is None or time.monotonic() - checked > HEALTH_RETRY_S
+    ):  # cache failures ~30 s
         st.session_state["health"] = ta_client.fetch_health()
+        st.session_state["health_checked_at"] = time.monotonic()
     health = st.session_state["health"] or {}
     return bool(health.get("config_overrides_allowed", False))
 

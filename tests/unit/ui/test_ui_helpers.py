@@ -274,3 +274,27 @@ def test_client_api_down_is_friendly() -> None:
         raise httpx.ReadTimeout("slow", request=request)
 
     assert "too long" in _msg(httpx.Client(transport=httpx.MockTransport(slow)))
+
+
+def test_safe_text_breaks_gfm_autolinks() -> None:
+    out = ta_format.safe_text("see www.evil.example or mail me@evil.example")
+    assert "www.evil" not in out
+    assert "me@evil" not in out
+    assert "www\u200b." in out
+
+
+def test_non_dict_config_is_dropped_not_crashed() -> None:
+    a = stub("Show monthly GMV for the top 5 states in 2017")
+    spec = {**(a.chart_spec or {}), "config": "x"}
+    final = ta_format.build_vega_spec(a.model_copy(update={"chart_spec": spec}))
+    assert final is not None
+    assert isinstance(final["config"], dict)
+
+
+def test_ui_timeout_exceeds_api_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("API_REQUEST_TIMEOUT_S", raising=False)
+    assert ta_client.request_timeout() == 130.0
+    monkeypatch.setenv("API_REQUEST_TIMEOUT_S", "30")
+    assert ta_client.request_timeout() == 40.0
+    monkeypatch.setenv("API_REQUEST_TIMEOUT_S", "junk")
+    assert ta_client.request_timeout() == 130.0

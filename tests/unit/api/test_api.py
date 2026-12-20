@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from typing import Any
 
@@ -177,13 +178,13 @@ def test_overrides_pass_through_when_flag_is_on() -> None:
     client = recorded_client(rec, api_allow_run_config_overrides=True)
     resp = client.post("/ask", json={"question": "average order value", "config": HOSTILE_CONFIG})
     assert resp.status_code == 200
-    assert "X-Config-Overrides" not in resp.headers
     sent = rec.requests[0].config
-    assert (sent.model, sent.prompt_version, sent.enable_guardrails) == (
+    assert (sent.model, sent.prompt_version, sent.use_semantic_layer) == (
         "claude-opus-5-5",
         "evil",
         False,
     )
+    assert sent.enable_guardrails is True  # never disabled over HTTP
 
 
 def test_enforce_run_config_unit() -> None:
@@ -445,3 +446,81 @@ def test_ask_logs_length_not_text_by_default(
     assert ("question" in fields) is log_questions
     if not log_questions:
         assert "SECRETWORD" not in caplog.text
+
+
+def test_guardrails_forced_on_even_when_overrides_allowed() -> None:
+    rec = Recorder()
+    client = recorded_client(rec, api_allow_run_config_overrides=True)
+    resp = client.post(
+        "/ask",
+        json={
+            "question": "average order value",
+            "config": {"enable_guardrails": False, "model": "m"},
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.headers["X-Config-Overrides"] == "ignored"
+    sent = rec.requests[0].config
+    assert sent.enable_guardrails is True
+    assert sent.model == "m"  # other overrides still honoured
+
+
+def test_inflight_agent_calls_never_exceed_cap_after_timeouts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cap = 2
+    monkeypatch.setattr(main_mod, "MAX_CONCURRENT_ASKS", cap)
+    lock = threading.Lock()
+    state = {"now": 0, "peak": 0}
+
+    class Slow:
+        def ask(self, request: AskRequest) -> AgentAnswer:
+            with lock:
+                state["now"] += 1
+                state["peak"] = max(state["peak"], state["now"])
+            try:
+                time.sleep(0.6)
+                return StubAgent().ask(request).model_copy(update={"cost_usd": 0.5})
+            finally:
+                with lock:
+                    state["now"] -= 1
+
+    app = create_app(make_settings(api_request_timeout_s=0.2))
+    app.dependency_overrides[get_agent] = lambda: Slow()
+    client = TestClient(app)
+    codes: list[int] = []
+
+    def fire() -> None:
+        codes.append(client.post("/ask", json={"question": "average order value"}).status_code)
+
+    for _wave in range(2):
+        threads = [threading.Thread(target=fire) for _ in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        time.sleep(0.1)  # second wave starts while wave-one workers are still running
+
+    assert state["peak"] <= cap
+    assert 503 in codes
+    assert 504 in codes
+    time.sleep(0.8)  # let abandoned workers finish
+    assert metric_value(client, "ta_abandoned_asks_total") >= 1
+    assert metric_value(client, "ta_abandoned_cost_usd_total") >= 0.5
+
+
+def test_logged_traceback_has_no_exception_message() -> None:
+    from pydantic import ValidationError
+
+    try:
+        AskRequest(question="SECRETQUESTION" * 300)
+    except ValidationError:
+        import sys
+
+        rec = logging.LogRecord(
+            LOGGER_NAME, logging.ERROR, "", 0, "unhandled_error", None, sys.exc_info()
+        )
+    parsed = json.loads(JsonFormatter().format(rec))
+    assert "SECRETQUESTION" not in parsed["traceback"]
+    assert "ValidationError" in parsed["traceback"]
+    assert ".py:" in parsed["traceback"]

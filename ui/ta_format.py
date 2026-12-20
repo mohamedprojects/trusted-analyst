@@ -81,7 +81,9 @@ def safe_text(text: str) -> str:
     """
     escaped = html.escape(text, quote=False)
     escaped = _MD_SPECIAL.sub(r"\\\1", escaped)
-    return _URL_SCHEME.sub(lambda m: f"{m.group(1)}:\u200b//", escaped)
+    escaped = _URL_SCHEME.sub(lambda m: f"{m.group(1)}:\u200b//", escaped)
+    escaped = re.sub(r"\bwww\.", "www\u200b.", escaped, flags=re.I)  # GFM www. autolinks
+    return escaped.replace("@", "@\u200b")  # GFM email autolinks
 
 
 def trace_url(trace_id: str | None, host: str | None = None) -> str | None:
@@ -154,6 +156,8 @@ def sanitize_vega(chart_spec: dict[str, Any]) -> dict[str, Any] | None:
     ):
         return None
     kept = {k: v for k, v in chart_spec.items() if k in _ALLOWED_VEGA_KEYS}
+    if not isinstance(kept.get("config", {}), dict):
+        del kept["config"]
     scrubbed: dict[str, Any] = _scrub(kept)
     return scrubbed
 

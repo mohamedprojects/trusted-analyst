@@ -5,10 +5,19 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import traceback
 from datetime import UTC, datetime
 from typing import Any
 
 LOGGER_NAME = "trusted_analyst.api"
+
+
+def safe_traceback(exc_info: Any) -> str:
+    """Exception type and frames only: messages can carry user input or provider payloads."""
+    exc_type, _exc, tb = exc_info
+    frames = [f"{f.filename}:{f.lineno} in {f.name}" for f in traceback.extract_tb(tb)]
+    name = f"{exc_type.__module__}.{exc_type.__qualname__}" if exc_type else "unknown"
+    return "\n".join([*frames, name])
 
 
 class JsonFormatter(logging.Formatter):
@@ -20,7 +29,7 @@ class JsonFormatter(logging.Formatter):
             "event": record.getMessage(),
         }
         if record.exc_info:
-            core["traceback"] = self.formatException(record.exc_info)
+            core["traceback"] = safe_traceback(record.exc_info)
         # core keys win: extra fields can never overwrite ts/level/event
         return json.dumps(
             {**getattr(record, "fields", {}), **core}, default=str, ensure_ascii=False
