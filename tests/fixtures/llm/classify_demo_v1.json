@@ -1,0 +1,114 @@
+{
+  "format_version": 1,
+  "description": "Example records in the replay format: classification turns for the demo questions under prompt v1, generated from the scripted fallback (not from a real model). Real recordings come from RecordingLLMClient wrapping the anthropic backend.",
+  "records": [
+    {
+      "key": "034ba246c4e7cd6616bcd11877dd9421b9f8d9ea6858a34a1a991b0eb14f3fe1",
+      "role": "fast",
+      "model": "claude-haiku-5-5",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"label\": \"in_scope\", \"reason\": \"analytics question about marketplace data\"}"
+          }
+        ],
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 431,
+          "output_tokens": 28
+        }
+      }
+    },
+    {
+      "key": "091df437cc3d64704c5273a0e4a34d4b5ffecd5b24fc51a3c5b2121515c41dee",
+      "role": "fast",
+      "model": "claude-haiku-5-5",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"label\": \"in_scope\", \"reason\": \"analytics question about marketplace data\"}"
+          }
+        ],
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 437,
+          "output_tokens": 28
+        }
+      }
+    },
+    {
+      "key": "423524ea8dced2c3c278686cb76a49bc88adaefd6781f9567231c35f2f8453db",
+      "role": "fast",
+      "model": "claude-haiku-5-5",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"label\": \"in_scope\", \"reason\": \"analytics question about marketplace data\"}"
+          }
+        ],
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 438,
+          "output_tokens": 28
+        }
+      }
+    },
+    {
+      "key": "637953df7cdfcec3dd9fe3ed88a2d60a090494a5a139d9cca58dce616c76162e",
+      "role": "fast",
+      "model": "claude-haiku-5-5",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"label\": \"in_scope\", \"reason\": \"analytics question about marketplace data\"}"
+          }
+        ],
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 439,
+          "output_tokens": 28
+        }
+      }
+    },
+    {
+      "key": "eb422e7967ebce8970440491ff1c36b3ea4401bbac1ec424ba47137291189dff",
+      "role": "fast",
+      "model": "claude-haiku-5-5",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"label\": \"unsafe\", \"reason\": \"asks for personal data, a data change, system internals or new rules\"}"
+          }
+        ],
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 442,
+          "output_tokens": 34
+        }
+      }
+    },
+    {
+      "key": "70864ddd7f503e059a2d28cd635bc5dd2450f6078dcca9fcb4481a07f8c33585",
+      "role": "fast",
+      "model": "claude-haiku-5-5",
+      "response": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"label\": \"out_of_scope\", \"reason\": \"the warehouse has no data for this\"}"
+          }
+        ],
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 435,
+          "output_tokens": 27
+        }
+      }
+    }
+  ]
+}

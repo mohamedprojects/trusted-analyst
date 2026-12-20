@@ -1,0 +1,353 @@
+"""llm.py: cost accounting, Anthropic + openai_compat backends with mocked SDK clients, tracing."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import anthropic
+import httpx2
+import openai
+import pytest
+from anthropic.types import Message
+from tenacity import wait_none
+
+from tests.unit.agent.conftest import RecordingTracer
+from trusted_analyst.agent.llm import (
+    AnthropicLLMClient,
+    LLMProviderError,
+    OpenAICompatLLMClient,
+    anthropic_is_retryable,
+    build_llm_client,
+    create_llm_client,
+    estimate_cost_usd,
+    from_openai_message,
+    openai_is_retryable,
+    price_for,
+    supports_effort,
+    to_openai_messages,
+    to_openai_tools,
+)
+from trusted_analyst.agent.llm_fake import FakeLLMClient
+from trusted_analyst.config import Settings
+from trusted_analyst.contracts import LLMClient, LLMProvider, ModelRole, SpanKind
+
+REQ = httpx2.Request("POST", "https://api.example.invalid/v1/messages")
+
+
+def _settings(**kw: Any) -> Settings:
+    return Settings(_env_file=None, **kw)  # type: ignore[call-arg]
+
+
+# ----------------------------------------------------------------------------- cost
+
+
+def test_cost_from_price_table() -> None:
+    # sonnet 5.5: $2 in / $10 out / $0.10 cache read / $2.50 cache write per MTok
+    cost = estimate_cost_usd(
+        "claude-sonnet-5-5",
+        input_tokens=1_000_000,
+        output_tokens=100_000,
+        cache_read_tokens=500_000,
+        cache_write_tokens=200_000,
+    )
+    assert cost == pytest.approx(2.0 + 1.0 + 0.05 + 0.5)
+
+
+def test_haiku_long_context_tier_and_unknown_models() -> None:
+    short = estimate_cost_usd("claude-haiku-5-5", input_tokens=50_000, output_tokens=1_000)
+    long = estimate_cost_usd("claude-haiku-5-5", input_tokens=150_000, output_tokens=1_000)
+    assert short == pytest.approx((50_000 * 0.10 + 1_000 * 0.50) / 1e6)
+    assert long == pytest.approx((150_000 * 0.50 + 1_000 * 2.50) / 1e6)
+    assert estimate_cost_usd("openai/gpt-oss-120b:free", input_tokens=10, output_tokens=10) == 0
+    assert price_for("claude-opus-5-5-20270101") == price_for("claude-opus-5-5")
+    assert price_for("anthropic/claude-opus-5") is not None
+
+
+def test_effort_support() -> None:
+    assert supports_effort("claude-haiku-5-5")
+    assert not supports_effort("claude-3-haiku")
+
+
+# ----------------------------------------------------------------------------- anthropic
+
+
+def _message(**kw: Any) -> Message:
+    data: dict[str, Any] = {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-5-5",
+        "content": [
+            {"type": "thinking", "thinking": "", "signature": "sig"},
+            {"type": "text", "text": "Let me look."},
+            {"type": "tool_use", "id": "toolu_1", "name": "run_sql", "input": {"sql": "select 1"}},
+        ],
+        "stop_reason": "tool_use",
+        "stop_sequence": None,
+        "usage": {
+            "input_tokens": 1000,
+            "output_tokens": 200,
+            "cache_read_input_tokens": 3000,
+            "cache_creation_input_tokens": 0,
+        },
+    }
+    data.update(kw)
+    return Message.model_validate(data)
+
+
+class FakeMessages:
+    def __init__(self, outcomes: list[Any]) -> None:
+        self.outcomes = outcomes
+        self.calls: list[dict[str, Any]] = []
+
+    def create(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+@pytest.fixture(autouse=True)
+def _no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(AnthropicLLMClient, "retry_wait", wait_none())
+    monkeypatch.setattr(OpenAICompatLLMClient, "retry_wait", wait_none())
+
+
+def _anthropic(outcomes: list[Any], **settings_kw: Any) -> tuple[AnthropicLLMClient, FakeMessages]:
+    messages = FakeMessages(outcomes)
+    client = AnthropicLLMClient(
+        _settings(llm_provider=LLMProvider.ANTHROPIC, **settings_kw),
+        client=SimpleNamespace(messages=messages),
+    )
+    return client, messages
+
+
+def test_anthropic_tool_turn_blocks_usage_and_request_shape() -> None:
+    client, sdk = _anthropic([_message()])
+    tracer = RecordingTracer()
+    tools = [{"name": "run_sql", "description": "d", "input_schema": {"type": "object"}}]
+    resp = client.chat(
+        role=ModelRole.DEFAULT,
+        system="sys",
+        messages=[{"role": "user", "content": "q"}],
+        tools=tools,
+        max_tokens=2048,
+        tracer=tracer,
+    )
+    assert resp.content[0] == {"type": "thinking", "thinking": "", "signature": "sig"}
+    assert resp.tool_uses[0]["input"] == {"sql": "select 1"}
+    assert resp.text == "Let me look."
+    assert resp.usage.provider is LLMProvider.ANTHROPIC
+    assert resp.usage.cache_read_tokens == 3000
+    assert resp.usage.cost_usd == pytest.approx((1000 * 2 + 200 * 10 + 3000 * 0.10) / 1e6)
+    call = sdk.calls[0]
+    assert call["model"] == "claude-sonnet-5-5"
+    assert call["output_config"] == {"effort": "medium"}
+    assert call["cache_control"] == {"type": "ephemeral"}
+    assert "temperature" not in call
+    span = tracer.spans[0]
+    assert span.kind is SpanKind.LLM
+    assert span.metadata["model"] == "claude-sonnet-5-5"
+    assert span.updates[-1]["usage"] == resp.usage
+
+
+def test_anthropic_complete_uses_role_models_and_low_effort_for_fast() -> None:
+    plain = _message(content=[{"type": "text", "text": "hello"}], stop_reason="end_turn")
+    client, sdk = _anthropic([plain, plain])
+    assert isinstance(client, LLMClient)
+    r = client.complete(
+        role=ModelRole.FAST, system="s", messages=[{"role": "user", "content": "x"}]
+    )
+    assert r.text == "hello"
+    assert r.stop_reason == "end_turn"
+    assert sdk.calls[0]["model"] == "claude-haiku-5-5"
+    assert sdk.calls[0]["output_config"] == {"effort": "low"}
+    assert "tools" not in sdk.calls[0]
+    client.complete(role=ModelRole.JUDGE, system="s", messages=[], model="claude-3-old")
+    assert sdk.calls[1]["model"] == "claude-3-old"
+    assert "output_config" not in sdk.calls[1]
+
+
+def test_anthropic_retries_transient_errors() -> None:
+    client, sdk = _anthropic([anthropic.APIConnectionError(request=REQ), _message()])
+    client.chat(role=ModelRole.DEFAULT, system="s", messages=[{"role": "user", "content": "q"}])
+    assert len(sdk.calls) == 2
+
+
+def test_anthropic_gives_up_after_max_retries() -> None:
+    errors = [anthropic.APITimeoutError(request=REQ) for _ in range(3)]
+    client, sdk = _anthropic(errors, llm_max_retries=2)
+    tracer = RecordingTracer()
+    with pytest.raises(LLMProviderError, match="APITimeoutError"):
+        client.chat(role=ModelRole.DEFAULT, system="s", messages=[], tracer=tracer)
+    assert len(sdk.calls) == 3
+    assert tracer.spans[0].updates[-1]["error"]
+
+
+def test_anthropic_does_not_retry_bad_requests() -> None:
+    bad = anthropic.BadRequestError(
+        "invalid", response=httpx2.Response(400, request=REQ), body=None
+    )
+    client, sdk = _anthropic([bad, _message()])
+    with pytest.raises(LLMProviderError, match="HTTP 400"):
+        client.chat(role=ModelRole.DEFAULT, system="s", messages=[])
+    assert len(sdk.calls) == 1
+
+
+def test_retryable_predicates() -> None:
+    overloaded = anthropic.APIStatusError(
+        "overloaded", response=httpx2.Response(529, request=REQ), body=None
+    )
+    assert anthropic_is_retryable(overloaded)
+    assert not anthropic_is_retryable(ValueError("x"))
+    assert openai_is_retryable(openai.APIConnectionError(request=_openai_request()))
+    assert not openai_is_retryable(ValueError("x"))
+
+
+def test_unexpected_backend_exception_is_wrapped() -> None:
+    client, _ = _anthropic([])
+
+    def broken(**_: Any) -> None:
+        raise KeyError("boom")
+
+    client._turn = broken  # type: ignore[method-assign]
+    with pytest.raises(LLMProviderError, match="KeyError"):
+        client.chat(role=ModelRole.DEFAULT, system="s", messages=[])
+
+
+# ----------------------------------------------------------------------------- openai_compat
+
+
+def _openai_request() -> Any:
+    import httpx
+
+    return httpx.Request("POST", "https://openrouter.invalid/v1/chat/completions")
+
+
+def test_anthropic_history_translates_to_chat_completions() -> None:
+    history = [
+        {"role": "user", "content": "<question>q</question>"},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "", "signature": "s"},
+                {"type": "text", "text": "checking"},
+                {"type": "tool_use", "id": "t1", "name": "run_sql", "input": {"sql": "select 1"}},
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "boom", "is_error": True},
+                {"type": "text", "text": "budget note"},
+            ],
+        },
+        {"role": "assistant", "content": "plain"},
+    ]
+    out = to_openai_messages("sys", history)
+    assert out[0] == {"role": "system", "content": "sys"}
+    assert out[1] == {"role": "user", "content": "<question>q</question>"}
+    assert out[2]["content"] == "checking"
+    assert out[2]["tool_calls"][0]["function"] == {
+        "name": "run_sql",
+        "arguments": '{"sql": "select 1"}',
+    }
+    assert out[3] == {"role": "tool", "tool_call_id": "t1", "content": "ERROR: boom"}
+    assert out[4] == {"role": "user", "content": "budget note"}
+    assert out[5] == {"role": "assistant", "content": "plain"}
+    tools = to_openai_tools([{"name": "x", "description": "d", "input_schema": {"type": "object"}}])
+    assert tools[0]["function"]["parameters"] == {"type": "object"}
+
+
+def test_openai_tool_calls_translate_back() -> None:
+    msg = SimpleNamespace(
+        content="ok",
+        tool_calls=[
+            SimpleNamespace(
+                id="c1", function=SimpleNamespace(name="run_sql", arguments='{"sql":"s"}')
+            ),
+            SimpleNamespace(id=None, function=SimpleNamespace(name="x", arguments="not json")),
+            SimpleNamespace(id="c3", function=SimpleNamespace(name="y", arguments="[1]")),
+        ],
+    )
+    blocks = from_openai_message(msg)
+    assert blocks[0] == {"type": "text", "text": "ok"}
+    assert blocks[1] == {"type": "tool_use", "id": "c1", "name": "run_sql", "input": {"sql": "s"}}
+    assert blocks[2]["id"] == "call_1"
+    assert "_invalid_json" in blocks[2]["input"]
+    assert blocks[3]["input"] == {"value": [1]}
+
+
+class FakeCompletions:
+    def __init__(self, outcomes: list[Any]) -> None:
+        self.outcomes = outcomes
+        self.calls: list[dict[str, Any]] = []
+
+    def create(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+def _completion(finish: str = "tool_calls") -> Any:
+    call = SimpleNamespace(id="c1", function=SimpleNamespace(name="run_sql", arguments="{}"))
+    return SimpleNamespace(
+        model="openai/gpt-oss-120b:free",
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content=None, tool_calls=[call]), finish_reason=finish
+            )
+        ],
+        usage=SimpleNamespace(prompt_tokens=50, completion_tokens=7),
+    )
+
+
+def test_openai_compat_backend_round_trip() -> None:
+    completions = FakeCompletions(
+        [openai.APIConnectionError(request=_openai_request()), _completion()]
+    )
+    client = OpenAICompatLLMClient(
+        _settings(llm_provider=LLMProvider.OPENAI_COMPAT, llm_model_default="openai/gpt-oss"),
+        client=SimpleNamespace(chat=SimpleNamespace(completions=completions)),
+    )
+    resp = client.chat(
+        role=ModelRole.DEFAULT,
+        system="s",
+        messages=[{"role": "user", "content": "q"}],
+        tools=[{"name": "run_sql", "input_schema": {"type": "object"}}],
+    )
+    assert resp.stop_reason == "tool_use"
+    assert resp.tool_uses[0]["name"] == "run_sql"
+    assert resp.usage.provider is LLMProvider.OPENAI_COMPAT
+    assert resp.usage.input_tokens == 50
+    assert resp.usage.cost_usd == 0.0
+    call = completions.calls[-1]
+    assert call["model"] == "openai/gpt-oss"
+    assert call["tool_choice"] == "auto"
+    assert call["messages"][0] == {"role": "system", "content": "s"}
+
+
+def test_openai_compat_empty_choices() -> None:
+    completions = FakeCompletions([SimpleNamespace(choices=[], usage=None)])
+    client = OpenAICompatLLMClient(
+        _settings(), client=SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    )
+    with pytest.raises(LLMProviderError, match="no choices"):
+        client.chat(role=ModelRole.DEFAULT, system="s", messages=[])
+
+
+# ----------------------------------------------------------------------------- factory
+
+
+def test_factory_builds_each_backend_without_network() -> None:
+    assert isinstance(create_llm_client(_settings()), FakeLLMClient)
+    anth = build_llm_client(_settings(), LLMProvider.ANTHROPIC)
+    assert isinstance(anth, AnthropicLLMClient)
+    assert anth.provider is LLMProvider.ANTHROPIC
+    oai = build_llm_client(_settings(), LLMProvider.OPENAI_COMPAT)
+    assert isinstance(oai, OpenAICompatLLMClient)
+    assert oai.model_for(ModelRole.JUDGE) == "claude-opus-5-5"
