@@ -7,6 +7,7 @@
 -- WHAT IS ENFORCED AND WHAT IS NOT
 --   Enforced by privileges (the role cannot change these): SELECT on marts and nothing else;
 --   no CREATE anywhere, no TEMP tables, no INSERT/UPDATE/DELETE, no other schemas.
+--   Enforced by a superuser-only role setting: temp_file_limit = 1GB.
 --   NOT enforced: statement_timeout = 10s and default_transaction_read_only = on are role
 --   *defaults*. A session can override them (`set statement_timeout = 0`,
 --   `select set_config(...)`). Real enforcement of timeout/read-only belongs to the SQL
@@ -51,6 +52,9 @@ begin
     execute format('alter role %I set statement_timeout = %L', ro_user, '10s');
     execute format('alter role %I set default_transaction_read_only = on', ro_user);
     execute format('alter role %I set search_path = marts', ro_user);
+    -- temp_file_limit is superuser-only (PGC_SUSET): the role cannot override it, so this one IS
+    -- enforced. Caps on-disk spill (sorts/hashes/CTEs) per session to 1 GB.
+    execute format('alter role %I set temp_file_limit = %L', ro_user, '1GB');
 
     -- 3. database access: explicit CONNECT, no TEMP ---------------------------------------------
     execute format('revoke connect, temporary on database %I from public', current_database());

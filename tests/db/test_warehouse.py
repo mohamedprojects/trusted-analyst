@@ -195,6 +195,10 @@ def test_analyst_ro_role_defaults(analyst: Conn) -> None:
         assert fresh.execute("show default_transaction_read_only").fetchone() == ("on",)
         with pytest.raises(psycopg.errors.QueryCanceled):
             fresh.execute("select pg_sleep(12)")
+        # temp_file_limit is superuser-only, so this role default is actually enforced.
+        assert fresh.execute("show temp_file_limit").fetchone() == ("1GB",)
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            fresh.execute("set temp_file_limit = '10GB'")
 
 
 def test_analyst_ro_cannot_connect_elsewhere_or_use_temp(admin: Conn) -> None:
