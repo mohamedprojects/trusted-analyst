@@ -130,17 +130,24 @@ jobs:
           DBT_PROFILES_DIR: .
           PYTHONUTF8: "1"
         run: uv run --extra data mf validate-configs
-      # TODO(eval-engineer): compare against the committed baseline and fail on a >5 point
-      # accuracy regression.
+      - name: Eval fixtures present and fresh (no DB)
+        if: steps.detect.outputs.evals == 'true'
+        run: uv run python -m evals.fixtures --check
+      # The golden fixtures come from the REAL Olist data; scoring an agent on the synthetic sample
+      # would be noise (evals.run also refuses on a warehouse fingerprint mismatch), so the smoke
+      # eval needs Kaggle credentials as well as the Anthropic key.
       - name: Eval smoke
-        if: steps.detect.outputs.dbt == 'true' && steps.detect.outputs.evals == 'true' && env.HAS_ANTHROPIC_KEY == 'true'
+        if: steps.detect.outputs.dbt == 'true' && steps.detect.outputs.evals == 'true' && env.HAS_ANTHROPIC_KEY == 'true' && env.HAS_KAGGLE_KEY == 'true'
         env:
           LLM_PROVIDER: anthropic
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: uv run python -m evals.run --suite smoke
+        run: uv run python -m evals.run --suite smoke --out-dir reports
+      - name: Eval regression vs baseline
+        if: steps.detect.outputs.dbt == 'true' && steps.detect.outputs.evals == 'true' && env.HAS_ANTHROPIC_KEY == 'true' && env.HAS_KAGGLE_KEY == 'true'
+        run: uv run python -m evals.regression --report "$(ls -t reports/eval_*.json | head -1)"
       - name: Eval smoke skipped
-        if: ${{ !(steps.detect.outputs.dbt == 'true' && steps.detect.outputs.evals == 'true' && env.HAS_ANTHROPIC_KEY == 'true') }}
-        run: echo "::notice title=eval-smoke skipped::needs dbt + ingestion, evals/run.py and the ANTHROPIC_API_KEY secret (absent on fork PRs)"
+        if: ${{ !(steps.detect.outputs.dbt == 'true' && steps.detect.outputs.evals == 'true' && env.HAS_ANTHROPIC_KEY == 'true' && env.HAS_KAGGLE_KEY == 'true') }}
+        run: echo "::notice title=eval-smoke skipped::needs dbt + ingestion, evals/run.py, the ANTHROPIC_API_KEY secret (absent on fork PRs) and Kaggle credentials (fixtures are from the real data)"
       - name: Upload eval reports
         if: always() && steps.detect.outputs.evals == 'true'
         uses: actions/upload-artifact@v4
