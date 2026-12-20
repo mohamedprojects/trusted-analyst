@@ -2,6 +2,11 @@
 
 from trusted_analyst.guardrails.executor import PostgresExecutor, SqlExecutionError
 from trusted_analyst.guardrails.runner import GuardedSqlRunner, SqlRun
+from trusted_analyst.guardrails.safe_sqlglot import (
+    SqlglotWorkerError,
+    run_sqlglot_safely,
+    safe_parse_ok,
+)
 from trusted_analyst.guardrails.sql_guard import (
     GuardDecision,
     GuardrailViolation,
@@ -20,8 +25,11 @@ __all__ = [
     "SqlExecutionError",
     "SqlGuard",
     "SqlRun",
+    "SqlglotWorkerError",
     "is_allowed_function",
     "is_denied_function",
     "is_pii_identifier",
     "precheck_sql",
+    "run_sqlglot_safely",
+    "safe_parse_ok",
 ]

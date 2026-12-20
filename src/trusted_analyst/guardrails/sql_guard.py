@@ -2,30 +2,37 @@
 
 Rules (brief §8, PROGRESS M3):
 
-* a cheap token-level precheck runs first (`precheck_sql`): length, token count and nesting depth
-  (parentheses, brackets, CASE and chains of unary operators) are bounded BEFORE sqlglot parses,
-  because sqlglot's recursive parser can overflow the native stack on pathological nesting (a
-  crash that no `except` can catch). `U&` unicode escapes are rejected;
-* exactly one statement, and it must be a read-only query (SELECT / set operation, CTEs allowed);
-  no DML/DDL anywhere in the tree (a data-modifying CTE is rejected), no `SELECT ... INTO`,
-  no row locks (`FOR UPDATE`);
+* every sqlglot call on untrusted SQL (tokenize, parse, walk, qualify, render) runs on a
+  large-stack worker thread (`safe_sqlglot.run_sqlglot_safely`): sqlglot is mypyc-compiled and
+  deep syntax trees would otherwise overflow the native stack. Inputs are bounded to 20,000
+  characters and 5,000 tokens; nesting deeper than `MAX_NESTING` is rejected early as defence in
+  depth (the worker stack, not this list of constructs, is what makes parsing safe);
+* exactly one statement, and it must be a read-only query (SELECT / set operation, CTEs allowed,
+  `WITH RECURSIVE` not); no DML/DDL anywhere in the tree (a data-modifying CTE is rejected), no
+  `SELECT ... INTO`, no row locks (`FOR UPDATE`), no `OPERATOR(...)` syntax;
 * tables only from the `marts` schema. Unqualified names must be a CTE or a known mart (they are
   rewritten to `marts.<name>`). A catalog qualifier is allowed only for the warehouse database,
   because MetricFlow SQL is `"trusted_analyst"."marts"."fct_orders"`;
 * no system catalogs (`pg_catalog`, `information_schema`, `pg_*`);
+* every column must resolve (sqlglot `qualify` against the mart columns): a qualified name must
+  be a real column of its table, CTE or subquery, so attribute-notation function calls
+  (`o.to_jsonb`) and pseudo-columns (`user`, `current_role`) are rejected. Whole-row references
+  (`select o`, `row_to_json(o)`, `(o).col`) are rejected, and so are table aliases that equal a
+  column name;
 * functions are ALLOWLISTED (aggregates, window, math, string, date/time, conditional, array/json
-  accessors, `generate_series` with a bounded literal range). Everything else, including
-  `pg_*`, `set_config`, `current_setting`, `current_user`, `to_reg*`, `has_*_privilege`,
-  `*_description`, `query_to_xml`, `dblink`, `repeat` and `format`, is rejected;
+  accessors). Schema-qualified calls (`pg_catalog.lower`) are rejected. `lpad`/`rpad` need a
+  literal length of at most 10,000. `generate_series` is allowed once per query, with integer
+  literal bounds producing at most 100,000 rows;
 * cast target types are ALLOWLISTED (numbers, text, dates/times, interval, boolean, json, uuid and
   arrays of those). Schema-qualified, user-defined and `reg*` types are rejected;
 * no PII identifier (`contracts.PII_COLUMN_DENYLIST`, plus anything named like a zip code or a
-  geolocation column) anywhere in the query, as a column, alias or table name; `*`, `t.*` and
-  whole-row references (`select t from ...`, `row_to_json(t)`) are expanded against the known
-  mart columns for the same check;
+  geolocation column) anywhere in the query; `*` and `t.*` are expanded against the mart
+  columns for the same check;
 * a LIMIT of at most `row_limit` on the outermost query (added or lowered). `FETCH ... WITH TIES`
-  and `PERCENT` cannot be bounded by lowering a number, so such a query is wrapped instead:
-  `select * from (<query>) as _ta_limited limit <row_limit>`.
+  and `PERCENT` are rejected: they cannot be bounded by lowering a number and an outer wrapper
+  cannot guarantee their order (use rank() / row_number() instead).
+
+The executor adds the runtime bounds (server-side cursor, per-query deadline, capped cells).
 
 Everything is decided on parsed identifiers and node types: string literals and comments are never
 inspected, so `review_comment_message ilike '%delete%'` is fine. The SQL that runs is re-rendered
@@ -41,8 +48,10 @@ import sqlglot
 from sqlglot import TokenType, exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import SqlglotError
+from sqlglot.optimizer.qualify import qualify
 
 from trusted_analyst.contracts import MARTS, MARTS_SCHEMA, PII_COLUMN_DENYLIST
+from trusted_analyst.guardrails.safe_sqlglot import SqlglotWorkerError, run_sqlglot_safely
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -51,6 +60,7 @@ MAX_SQL_CHARS: Final = 20_000
 MAX_SQL_TOKENS: Final = 5_000
 MAX_NESTING: Final = 64
 MAX_GENERATE_SERIES_ROWS: Final = 100_000
+MAX_PAD_LENGTH: Final = 10_000
 
 _OPENERS: Final = frozenset({TokenType.L_PAREN, TokenType.L_BRACKET, TokenType.CASE})
 _CLOSERS: Final = frozenset({TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.END})
@@ -59,14 +69,29 @@ _POSTGRES: Final = Dialect.get_or_raise("postgres")
 
 
 def precheck_sql(sql: str) -> str | None:
-    """Cheap token-level checks that must pass BEFORE sqlglot parses `sql`.
+    """Bounds that must hold BEFORE sqlglot parses `sql`; None when the text may be parsed.
+
+    Tokenizing runs on the large-stack sqlglot worker like all other sqlglot work.
+    """
+    if not sql or not sql.strip():
+        return "empty SQL"
+    if len(sql) > MAX_SQL_CHARS:
+        return f"SQL longer than {MAX_SQL_CHARS} characters"
+    try:
+        return run_sqlglot_safely(_precheck_tokens, sql)
+    except SqlglotWorkerError as exc:
+        return f"could not tokenize SQL: {exc.kind}"
+
+
+def _precheck_tokens(sql: str) -> str | None:
+    """Token-level checks (runs on a sqlglot worker).
 
     Returns the rejection reason, or None when the text is safe to hand to the parser. sqlglot's
     parser recurses once per nesting level and can overflow the native stack (a process crash,
     not an exception) on inputs like 1,000 chained NOTs or a few hundred nested parentheses.
-    The tokenizer is iterative, so the nesting is measured on tokens: every open paren, bracket
-    or CASE, plus every unary operator chained in front of it, adds one level. Real analytics
-    SQL stays far below `MAX_NESTING`.
+    Nesting is measured on tokens: every open paren, bracket or CASE, plus every unary operator
+    chained in front of it, adds one level. Real analytics SQL stays far below `MAX_NESTING`.
+    This is defence in depth: the large worker stack is what makes deep inputs safe.
     """
     if not sql or not sql.strip():
         return "empty SQL"
@@ -129,6 +154,7 @@ _FORBIDDEN_NODE_NAMES: Final = (
     "Kill",
     "Into",
     "Lock",
+    "Operator",
 )
 _FORBIDDEN_NODES: Final[tuple[type[exp.Expression], ...]] = tuple(
     getattr(exp, n) for n in _FORBIDDEN_NODE_NAMES if hasattr(exp, n)
@@ -250,12 +276,29 @@ class GuardDecision:
         return "; ".join(self.violations)
 
 
+UNRESOLVED_COLUMN: Final = "column does not resolve"
+SESSION_PSEUDO_COLUMNS: Final = frozenset(
+    {"user", "current_role", "session_user", "current_user", "current_catalog", "current_schema"}
+)
+
+
 class GuardrailViolation(Exception):  # noqa: N818 - reads better at call sites than *Error
     """The guardrail rejected a query. `violations` lists every reason found."""
 
     def __init__(self, violations: Iterable[str]) -> None:
         self.violations = tuple(violations)
         super().__init__("blocked by SQL guardrail: " + "; ".join(self.violations))
+
+    @property
+    def repairable(self) -> bool:
+        """Only unknown columns (a typo, like a database error): nothing unsafe was attempted.
+
+        The query still never runs; the agent counts it against its repair budget instead of
+        its guardrail-block budget.
+        """
+        return bool(self.violations) and all(
+            v.startswith(UNRESOLVED_COLUMN) for v in self.violations
+        )
 
 
 def _literal_int(node: exp.Expression | None) -> int | None:
@@ -282,7 +325,39 @@ def _series_rows(fn: exp.Func) -> int | None:
 
 
 def _default_table_columns() -> dict[str, tuple[str, ...]]:
-    return {name: tuple(t.columns) for name, t in MARTS.items()}
+    """Mart columns: the contract, completed by the dbt docs (`_marts.yml`) when available.
+
+    The dbt YAML lists every column the warehouse has; `contracts.MARTS` currently omits a few.
+    """
+    columns = {name: list(t.columns) for name, t in MARTS.items()}
+    try:
+        import yaml
+
+        from trusted_analyst.semantic.paths import default_marts_yaml
+
+        path = default_marts_yaml()
+        if path is not None and path.is_file():
+            doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            for model in doc.get("models") or []:
+                name = str(model.get("name", ""))
+                if name in columns:
+                    for col in model.get("columns") or []:
+                        cname = str(col.get("name", ""))
+                        if cname and cname not in columns[name]:
+                            columns[name].append(cname)
+    except (OSError, ValueError, AttributeError, ImportError):  # pragma: no cover - docs optional
+        pass
+    return {name: tuple(cols) for name, cols in columns.items()}
+
+
+def _forbidden_label(node: exp.Expression) -> str:
+    if isinstance(node, exp.Into):
+        return "SELECT ... INTO"
+    if isinstance(node, exp.Lock):
+        return "row locking (FOR UPDATE/SHARE)"
+    if type(node).__name__ == "Operator":
+        return "OPERATOR() syntax"
+    return type(node).__name__
 
 
 @dataclass
@@ -296,7 +371,17 @@ class SqlGuard:
     table_columns: Mapping[str, tuple[str, ...]] = field(default_factory=_default_table_columns)
 
     def check(self, sql: str) -> GuardDecision:
-        reason = precheck_sql(sql)
+        if not sql or not sql.strip():
+            return GuardDecision(False, ("empty SQL",))
+        if len(sql) > MAX_SQL_CHARS:
+            return GuardDecision(False, (f"SQL longer than {MAX_SQL_CHARS} characters",))
+        try:
+            return run_sqlglot_safely(self._check_on_worker, sql)
+        except SqlglotWorkerError as exc:
+            return GuardDecision(False, (f"the guardrail could not check the query ({exc.kind})",))
+
+    def _check_on_worker(self, sql: str) -> GuardDecision:
+        reason = _precheck_tokens(sql)
         if reason is not None:
             return GuardDecision(False, (reason,))
         try:
@@ -320,9 +405,11 @@ class SqlGuard:
                 False, (f"only read-only SELECT queries are allowed, got {type(tree).__name__}",)
             )
         violations = self._violations(tree)
+        if not violations:
+            violations = self._resolution_violations(tree)
         if violations:
             return GuardDecision(False, tuple(dict.fromkeys(violations)))
-        tree, forced = self._force_limit(tree)
+        forced = self._force_limit(tree)
         rendered = tree.sql(dialect="postgres", comments=False, pretty=True)
         # Defence in depth: the rendered text must still be one query.
         try:
@@ -337,22 +424,51 @@ class SqlGuard:
 
     def _violations(self, tree: exp.Query) -> list[str]:
         out: list[str] = []
+        series = 0
         for node in tree.walk():
             if isinstance(node, _FORBIDDEN_NODES):
-                label = "SELECT ... INTO" if isinstance(node, exp.Into) else type(node).__name__
-                if isinstance(node, exp.Lock):
-                    label = "row locking (FOR UPDATE/SHARE)"
-                out.append(f"statement or clause not allowed: {label}")
+                out.append(f"statement or clause not allowed: {_forbidden_label(node)}")
+            elif isinstance(node, exp.With) and node.args.get("recursive"):
+                out.append("WITH RECURSIVE is not allowed")
+            elif isinstance(node, exp.Limit | exp.Fetch):
+                options = node.args.get("limit_options")
+                if isinstance(options, exp.LimitOptions) and (
+                    options.args.get("with_ties") or options.args.get("percent")
+                ):
+                    out.append(
+                        "FETCH ... WITH TIES / PERCENT is not allowed; use rank() or "
+                        "row_number() to keep ties"
+                    )
+            elif isinstance(node, exp.Dot) and isinstance(node.expression, exp.Func):
+                out.append(
+                    f"schema-qualified function call not allowed: {node.sql(dialect='postgres')}"
+                )
         for fn in tree.find_all(exp.Func):
             if not is_allowed_function(fn):
                 out.append(f"function not allowed: {_function_label(fn)}()")
             elif isinstance(fn, exp.ExplodingGenerateSeries | exp.GenerateSeries):
+                series += 1
                 rows = _series_rows(fn)
-                if rows is not None and rows > MAX_GENERATE_SERIES_ROWS:
+                if rows is None:
+                    out.append("generate_series() needs integer literal bounds and step")
+                elif rows > MAX_GENERATE_SERIES_ROWS:
                     out.append(
                         f"generate_series() range too large ({rows} rows, max "
                         f"{MAX_GENERATE_SERIES_ROWS})"
                     )
+            elif isinstance(fn, exp.Pad) or (
+                isinstance(fn, exp.Anonymous) and str(fn.name).lower() in ("lpad", "rpad")
+            ):
+                length_node = (
+                    fn.expression
+                    if isinstance(fn, exp.Pad)
+                    else (fn.expressions[1] if len(fn.expressions) > 1 else None)
+                )
+                length = _literal_int(length_node)
+                if length is None or not 0 <= length <= MAX_PAD_LENGTH:
+                    out.append(f"lpad()/rpad() need a literal length of at most {MAX_PAD_LENGTH}")
+        if series > 1:
+            out.append("at most one generate_series() per query")
         for dt in tree.find_all(exp.DataType):
             if dt.this not in ALLOWED_TYPES:
                 text = dt.sql(dialect="postgres").lower()
@@ -378,6 +494,55 @@ class SqlGuard:
                 "PII column(s) reachable through * or a whole-row reference: " + ", ".join(hidden)
             )
         return out
+
+    def _resolution_violations(self, tree: exp.Query) -> list[str]:
+        """Every column must resolve to a real column; no whole-row references."""
+        out: list[str] = []
+        all_columns = {c.lower() for cols in self.table_columns.values() for c in cols}
+        aliases: set[str] = set()
+        for node in tree.walk():
+            if isinstance(node, exp.Table):
+                if not isinstance(node.this, exp.Identifier):
+                    continue  # table function (generate_series): its alias is also its column
+                name = str(node.alias_or_name).lower()
+            elif isinstance(node, exp.Subquery | exp.CTE):
+                name = str(node.alias_or_name).lower()
+            else:
+                continue
+            if not name:
+                continue
+            aliases.add(name)
+            if node.alias and name in all_columns:
+                out.append(f"table alias {name!r} equals a column name; use another alias")
+        for col in tree.find_all(exp.Column):
+            name = col.name.lower()
+            if not col.table and name in aliases:
+                out.append(f"whole-row reference not allowed: {col.name}")
+            elif not col.table and name in SESSION_PSEUDO_COLUMNS and name not in all_columns:
+                out.append(f"session information not allowed: {col.name}")
+        if out:
+            return out
+        try:
+            qualify(
+                tree.copy(),
+                schema=self._qualify_schema(),
+                dialect="postgres",
+                catalog=sorted(self.allowed_catalogs)[0] if self.allowed_catalogs else None,
+                db=self.schema,
+                validate_qualify_columns=True,
+                quote_identifiers=False,
+                identify=False,
+            )
+        except SqlglotError as exc:
+            first = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+            out.append(f"{UNRESOLVED_COLUMN}: {first[:200]}")
+        except (KeyError, ValueError, AttributeError, TypeError) as exc:
+            out.append(f"columns could not be resolved ({type(exc).__name__})")
+        return out
+
+    def _qualify_schema(self) -> dict[str, object]:
+        tables = {t: {c: "TEXT" for c in cols} for t, cols in self.table_columns.items()}
+        return {catalog: {self.schema: tables} for catalog in self.allowed_catalogs}
 
     def _whole_row_pii(self, tree: exp.Query) -> list[str]:
         """Expand `*`, `t.*` and whole-row references against the known mart columns."""
@@ -432,28 +597,18 @@ class SqlGuard:
             out.append(f"unknown table {name}: use {self.schema}.<table>")
         return out
 
-    def _force_limit(self, tree: exp.Query) -> tuple[exp.Query, bool]:
-        """Return the query to run and whether the LIMIT was added or lowered."""
+    def _force_limit(self, tree: exp.Query) -> bool:
+        """Add or lower the outer LIMIT in place; True when it changed."""
         limit_node = tree.args.get("limit")
-        options = limit_node.args.get("limit_options") if limit_node is not None else None
-        if isinstance(options, exp.LimitOptions) and (
-            options.args.get("with_ties") or options.args.get("percent")
-        ):
-            # WITH TIES can return any number of rows and PERCENT is relative, so lowering the
-            # count cannot bound them. Wrapping keeps the query's meaning whenever its result fits
-            # within row_limit (Postgres keeps the subquery's ORDER BY order when the outer query
-            # neither sorts nor joins), and caps it otherwise.
-            wrapped = exp.select("*").from_(tree.subquery("_ta_limited")).limit(self.row_limit)
-            return wrapped, True
         current: int | None = None
         if isinstance(limit_node, exp.Limit):
             current = _literal_int(limit_node.expression)
         elif isinstance(limit_node, exp.Fetch):
             current = _literal_int(limit_node.args.get("count"))
         if current is not None and 0 <= current <= self.row_limit:
-            return tree, False
+            return False
         tree.limit(self.row_limit, copy=False)
-        return tree, True
+        return True
 
 
 __all__ = [
@@ -462,6 +617,7 @@ __all__ = [
     "ALLOWED_TYPES",
     "MAX_NESTING",
     "MAX_SQL_TOKENS",
+    "UNRESOLVED_COLUMN",
     "GuardDecision",
     "GuardrailViolation",
     "SqlGuard",
@@ -469,4 +625,5 @@ __all__ = [
     "is_denied_function",
     "is_pii_identifier",
     "precheck_sql",
+    "run_sqlglot_safely",
 ]
