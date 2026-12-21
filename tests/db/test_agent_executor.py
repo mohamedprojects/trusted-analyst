@@ -126,7 +126,9 @@ def test_stacked_statements_are_refused_by_the_protocol(executor: PostgresExecut
         executor.execute("select 1; commit; delete from marts.fct_orders", row_limit=10)
 
 
-def test_statement_timeout_applies_per_query() -> None:
+def test_statement_timeout_applies_per_query(
+    executor: PostgresExecutor,
+) -> None:  # fixture: skip if no DB
     ex = PostgresExecutor(_settings(sql_statement_timeout_s=1))
     try:
         with pytest.raises(SqlExecutionError) as info:
@@ -270,7 +272,9 @@ def test_client_memory_is_bounded_before_the_caps(executor: PostgresExecutor) ->
     assert growth_mb < 100, growth_mb
 
 
-def test_one_deadline_covers_every_fetch() -> None:
+def test_one_deadline_covers_every_fetch(
+    executor: PostgresExecutor,
+) -> None:  # fixture: skip if no DB
     ex = PostgresExecutor(_settings(sql_statement_timeout_s=2), max_connections=1)
     try:
         start = time.perf_counter()
@@ -375,7 +379,9 @@ def test_no_marts_column_is_pii(executor: PostgresExecutor) -> None:
     assert [c for c in cols if is_pii_identifier(c[1])] == []
 
 
-def test_connection_role_is_checked_and_fails_closed() -> None:
+def test_connection_role_is_checked_and_fails_closed(
+    executor: PostgresExecutor,
+) -> None:  # fixture: skip if no DB
     bad = PostgresExecutor(_settings(), expected_role="someone_else", pool_timeout_s=1.5)
     try:
         with pytest.raises(SqlExecutionError, match="read-only role check"):
@@ -384,7 +390,9 @@ def test_connection_role_is_checked_and_fails_closed() -> None:
         bad.close()
 
 
-def test_advisory_locks_do_not_survive_the_reset() -> None:
+def test_advisory_locks_do_not_survive_the_reset(
+    executor: PostgresExecutor,
+) -> None:  # fixture: skip if no DB
     ex = PostgresExecutor(_settings(), max_connections=1)
     try:
         ex.execute("select pg_advisory_lock(424242)", row_limit=1)  # guardrails off
@@ -407,3 +415,62 @@ def _admin_free_conninfo() -> str:
         password=s.analyst_ro_password.get_secret_value(),
         connect_timeout=3,
     )
+
+
+# ----------------------------------------------------------------------------- round 3
+
+
+def test_trailing_comment_after_semicolon_runs(executor: PostgresExecutor) -> None:
+    assert executor.execute("select 1 as a ;-- note", row_limit=1).rows == ((1,),)
+    assert executor.execute("select 'x;' as s ; /* c */ ;", row_limit=1).rows == (("x;",),)
+
+
+def test_non_fixed_width_types_arrive_as_postgres_text(executor: PostgresExecutor) -> None:
+    r = executor.execute(
+        "select array[1, 2] as a, '{\"k\": 1}'::jsonb as j, '\\x00ff'::bytea as b", row_limit=1
+    )
+    assert r.rows == (("{1,2}", '{"k": 1}', "\\x00ff"),)
+
+
+def test_pool_wait_does_not_eat_the_query_deadline(
+    executor: PostgresExecutor,
+) -> None:  # fixture: skip if no DB
+    import threading
+
+    ex = PostgresExecutor(_settings(sql_statement_timeout_s=2), max_connections=1)
+    try:
+        ex.execute("select 1", row_limit=1)  # open the pool
+        holder = threading.Thread(
+            target=ex.execute, args=("select pg_sleep(1.5)",), kwargs={"row_limit": 1}
+        )
+        holder.start()
+        time.sleep(0.2)
+        # waits ~1.3 s for the only connection, then sleeps 1 s: fine under a 2 s deadline
+        r = ex.execute("select pg_sleep(1) is null as slept", row_limit=1)
+        holder.join()
+        assert r.row_count == 1
+    finally:
+        ex.close()
+
+
+def test_pool_exhaustion_is_busy_not_a_timeout(
+    executor: PostgresExecutor,
+) -> None:  # fixture: skip if no DB
+    import threading
+
+    ex = PostgresExecutor(_settings(), max_connections=1, pool_timeout_s=0.5)
+    try:
+        ex.execute("select 1", row_limit=1)
+        holder = threading.Thread(
+            target=ex.execute, args=("select pg_sleep(2)",), kwargs={"row_limit": 1}
+        )
+        holder.start()
+        time.sleep(0.3)
+        with pytest.raises(SqlExecutionError) as info:
+            ex.execute("select 1", row_limit=1)
+        holder.join()
+        assert info.value.busy
+        assert not info.value.timed_out
+        assert info.value.message.startswith("database busy")
+    finally:
+        ex.close()

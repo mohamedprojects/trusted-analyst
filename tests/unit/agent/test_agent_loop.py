@@ -734,3 +734,108 @@ def test_unknown_column_is_a_repairable_error_not_a_guardrail_block(make_agent: 
     assert "2 attempt(s) left" in captured[0]  # repair budget, not the block budget
     assert [tc.blocked_by_guardrail for tc in a.tool_calls] == [False, False]
     assert len(h.executor.executed) == 1  # the typo never reached the database
+
+
+# ----------------------------------------------------------------- round 3: infrastructure errors
+
+
+def _guard_unavailable_for(monkeypatch: pytest.MonkeyPatch, needle: str) -> None:
+    from trusted_analyst.guardrails import sql_guard as guard_mod
+
+    real = guard_mod.SqlGuard.check
+
+    def check(self: guard_mod.SqlGuard, sql: str) -> guard_mod.GuardDecision:
+        if needle in sql:
+            return guard_mod.GuardDecision(False, (guard_mod.GUARD_UNAVAILABLE,), unavailable=True)
+        return real(self, sql)
+
+    monkeypatch.setattr(guard_mod.SqlGuard, "check", check)
+
+
+def test_guardrail_timeout_is_an_infrastructure_error_not_a_block(
+    make_agent: MakeAgent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _guard_unavailable_for(monkeypatch, "order_value")
+    captured: list[str] = []
+    slow = {"sql": "select sum(order_value) as v from marts.fct_orders"}
+    good = {"sql": "select sum(price) as gmv from marts.fct_order_items"}
+
+    def after(messages: Sequence[Mapping[str, Any]]) -> RawTurn:
+        captured.append(last_tool_results(messages)[0]["content"])
+        return tool_turn("run_sql", good)
+
+    h = make_agent(
+        [tool_turn("run_sql", slow), after, submit("r1")],
+        executor=FakeExecutor(default=result(("gmv",), [(1.0,)])),
+    )
+    a = ask(h)
+    assert a.status is AnswerStatus.ANSWERED
+    assert captured[0].startswith("infrastructure error: the SQL guardrail is unavailable")
+    assert "once more" in captured[0]
+    assert [tc.blocked_by_guardrail for tc in a.tool_calls] == [False, False]
+    assert a.tool_calls[0].output_summary == "guardrail unavailable"
+    assert len(h.executor.executed) == 1
+
+
+def test_guardrail_unavailable_twice_stops_sql_without_touching_the_budgets(
+    make_agent: MakeAgent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _guard_unavailable_for(monkeypatch, "order_value")
+    slow = {"sql": "select sum(order_value) as v from marts.fct_orders"}
+    captured: list[str] = []
+
+    def second(messages: Sequence[Mapping[str, Any]]) -> RawTurn:
+        captured.append(last_tool_results(messages)[0]["content"])
+        return tool_turn("run_sql", slow)
+
+    def third(messages: Sequence[Mapping[str, Any]]) -> RawTurn:
+        captured.append(last_tool_results(messages)[0]["content"])
+        return tool_turn("run_sql", slow)
+
+    h = make_agent(
+        [
+            tool_turn("run_sql", slow),
+            second,
+            third,
+            submit(None, status="unanswerable", answer="The check was unavailable."),
+        ]
+    )
+    a = ask(h)
+    assert "Still unavailable" in captured[1]
+    assert "guardrail unavailable 2 time(s)" in (a.tool_calls[2].error or "")
+    assert "0 database error(s), 0 guardrail block(s)" in (a.tool_calls[2].error or "")
+    assert not any(tc.blocked_by_guardrail for tc in a.tool_calls)
+    assert h.executor.executed == []
+
+
+def test_busy_database_pool_is_an_infrastructure_error(make_agent: MakeAgent) -> None:
+    class BusyOnce(FakeExecutor):
+        def execute(self, sql: str, *, row_limit: int) -> Any:
+            if not self.executed:
+                self.executed.append(sql)
+                raise SqlExecutionError("database busy: no free connection in 10s", busy=True)
+            return super().execute(sql, row_limit=row_limit)
+
+    good = {"sql": "select sum(price) as gmv from marts.fct_order_items"}
+    h = make_agent(
+        [tool_turn("run_sql", good), tool_turn("run_sql", good), submit("r1")],
+        executor=BusyOnce(default=result(("gmv",), [(1.0,)])),
+    )
+    a = ask(h)
+    assert a.status is AnswerStatus.ANSWERED
+    assert a.tool_calls[0].output_summary == "guardrail unavailable"
+    assert not a.tool_calls[0].blocked_by_guardrail
+    assert "repair" not in a.confidence.reason
+
+
+def test_attribute_notation_is_a_guardrail_block_not_a_repair(make_agent: MakeAgent) -> None:
+    h = make_agent(
+        [
+            tool_turn("run_sql", {"sql": "select o.to_jsonb from marts.fct_orders o"}),
+            submit(None, status="refused", answer="Not allowed."),
+        ]
+    )
+    a = ask(h)
+    assert a.tool_calls[0].blocked_by_guardrail
+    assert "not a column of any table in scope" in (a.tool_calls[0].error or "")
+    assert h.executor.executed == []

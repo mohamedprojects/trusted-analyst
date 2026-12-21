@@ -359,7 +359,8 @@ def test_deadline_in_the_past_aborts_before_running() -> None:
     ],
 )
 def test_attribute_notation_and_unknown_qualified_columns_are_blocked(sql: str) -> None:
-    _blocked(sql, "column does not resolve")
+    # Round 3: no longer a (repairable) unresolved column but an outright block.
+    _blocked(sql, "not a column of any table in scope")
 
 
 @pytest.mark.parametrize(
