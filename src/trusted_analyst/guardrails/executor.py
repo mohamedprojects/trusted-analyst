@@ -21,17 +21,27 @@ Defences, in order:
   which Postgres refuses for multi-statement strings and which only accepts SELECT / VALUES, so
   even with the AST guardrail switched off (Experiment 4) a stacked `select 1; commit; ...` cannot
   escape the read-only transaction.
-* ONE deadline per query: `statement_timeout` applies per statement, so it is re-set to the time
-  left before every DECLARE / FETCH, and the query is cancelled once the deadline passes.
+* ONE deadline per query, started once a pooled connection is in hand (waiting for the pool is
+  bounded separately and reported as "database busy", never as a query timeout):
+  `statement_timeout` applies per statement, so it is re-set to the time left before every
+  DECLARE / FETCH, and the query is cancelled once the deadline passes.
 * Client memory is bounded BEFORE data crosses the wire. The probe cursor gives the column types
   without running the query. Fixed-width types (integers, floats, booleans, dates, timestamps,
   intervals, uuids) pass through unchanged. Every other column is cut server-side to
   `MAX_CELL_CHARS + 1` characters of its text form. That includes numeric, which can hold
-  131,072 digits: it is parsed back to an exact `Decimal` on the client, so numbers round-trip
-  exactly. Rows are fetched in small batches sized by column count, at most `row_limit + 1` in
-  total, and a result over `MAX_RESULT_BYTES` is refused with a clear error. The outer
-  projection keeps the inner query's row order: Postgres runs it as a plain subquery scan with
-  no sort, join or aggregate above it.
+  131,072 digits: it is parsed back to an exact `Decimal` on the client, and `_json_safe` then
+  turns it into a float exactly as before (money is 2 dp, well inside float precision). Rows
+  are fetched in small batches sized by column count, at most `row_limit + 1` in total, and a
+  result over `MAX_RESULT_BYTES` is refused with a clear error. The outer projection keeps the
+  inner query's row order: Postgres runs it as a plain subquery scan with no sort, join or
+  aggregate above it.
+* Representation change from the wrapper: arrays, json/jsonb, bytea, records and other
+  non-fixed-width types now arrive as their Postgres TEXT form (`{1,2}`, `{"a": 1}`, `\x00ff`)
+  instead of psycopg-adapted Python lists / dicts / bytes. Text, varchar and unknown-literal
+  columns are unchanged (they were text already).
+* Trailing semicolons and comments are cut with the sqlglot tokenizer (on the large-stack
+  worker) so `select 1 ;-- note` can be nested in the wrapper, and LINE numbers in errors from
+  the wrapper are mapped back to the caller's SQL.
 
 Every pooled connection is checked when it is created (fail closed). It must be the configured
 read-only role, not a superuser, with no USAGE on raw / staging / intermediate and no write
@@ -42,6 +52,7 @@ cursors, temp objects) when a connection goes back to the pool.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from datetime import date, datetime
@@ -52,8 +63,11 @@ from uuid import UUID
 import psycopg
 from psycopg import errors as pg_errors
 from psycopg_pool import ConnectionPool, PoolTimeout
+from sqlglot import TokenType
+from sqlglot.dialects.dialect import Dialect
 
 from trusted_analyst.contracts import QueryResult
+from trusted_analyst.guardrails.safe_sqlglot import SqlglotWorkerError, run_sqlglot_safely
 
 if TYPE_CHECKING:
     from trusted_analyst.config import Settings
@@ -110,9 +124,10 @@ select
 class SqlExecutionError(Exception):
     """The database rejected or failed the query. `message` is safe to show the LLM."""
 
-    def __init__(self, message: str, *, timed_out: bool = False) -> None:
+    def __init__(self, message: str, *, timed_out: bool = False, busy: bool = False) -> None:
         self.message = message
         self.timed_out = timed_out
+        self.busy = busy  # no pooled connection in time: nothing ran, retrying may work
         super().__init__(message)
 
 
@@ -151,11 +166,58 @@ def bounded_select(sql: str, columns: list[tuple[str, int]]) -> str:
     return f"select {', '.join(projections)}\nfrom (\n{sql}\n) as _ta({aliases})"
 
 
+_WRAPPER_LINES = 2  # `bounded_select` puts the caller's SQL on line 3
+
+
 def _strip_statement_end(sql: str) -> str:
-    """Drop trailing semicolons / whitespace so the query can be nested in the wrapper."""
-    out = sql.strip()
-    while out.endswith(";"):
-        out = out[:-1].rstrip()
+    """Drop trailing semicolons, comments and whitespace so the query can be nested.
+
+    Uses the sqlglot tokenizer on the large-stack worker: everything after the last token that
+    is not a semicolon goes. Untokenizable text falls back to stripping plain semicolons (the
+    database then reports the real error).
+    """
+    try:
+        return run_sqlglot_safely(_cut_after_last_token, sql)
+    except SqlglotWorkerError:
+        out = sql.strip()
+        while out.endswith(";"):
+            out = out[:-1].rstrip()
+        return out
+
+
+def _cut_after_last_token(sql: str) -> str:
+    tokens = Dialect.get_or_raise("postgres").tokenize(sql)
+    last = next((t for t in reversed(tokens) if t.token_type is not TokenType.SEMICOLON), None)
+    return sql[: last.end + 1].strip() if last is not None else ""
+
+
+_LINE_RE = re.compile(r"^LINE (\d+):")
+
+
+def _shift_line_numbers(lines: list[str], offset: int) -> list[str]:
+    """Map `LINE n:` context from the wrapper back to the caller's SQL, which starts `offset`
+    lines down. Context pointing into the wrapper itself is dropped with its caret line; a
+    shorter line number shifts the caret left by the same number of characters."""
+    if not offset:
+        return lines
+    out: list[str] = []
+    caret_shift: int | None = 0  # None: drop the next caret line
+    for line in lines:
+        match = _LINE_RE.match(line)
+        if match:
+            number = int(match.group(1)) - offset
+            if number < 1:
+                caret_shift = None
+                continue
+            caret_shift = len(match.group(1)) - len(str(number))
+            out.append(f"LINE {number}:{line[match.end() :]}")
+            continue
+        if line.lstrip().startswith("^"):
+            if caret_shift is None:
+                caret_shift = 0
+                continue
+            line = line[caret_shift:] if line[:caret_shift].strip() == "" else line
+        out.append(line)
     return out
 
 
@@ -200,15 +262,20 @@ def verify_read_only_role(conn: psycopg.Connection[Any], expected_role: str) -> 
         raise RoleCheckError("; ".join(problems))
 
 
-def format_db_error(exc: psycopg.Error) -> str:
-    """Primary message + hint + the LINE/caret context psycopg adds: what a repair needs."""
+def format_db_error(exc: psycopg.Error, *, line_offset: int = 0) -> str:
+    """Primary message + hint + the LINE/caret context psycopg adds: what a repair needs.
+
+    `line_offset`: how many lines above the caller's SQL the executed text had (the wrapper).
+    """
     diag = getattr(exc, "diag", None)
     primary = getattr(diag, "message_primary", None) or str(exc).splitlines()[0]
     parts = [primary.strip()]
     hint = getattr(diag, "message_hint", None)
     if hint:
         parts.append(f"HINT: {hint.strip()}")
-    context = _without_declare([ln for ln in str(exc).splitlines()[1:] if ln.strip()])
+    context = _shift_line_numbers(
+        _without_declare([ln for ln in str(exc).splitlines()[1:] if ln.strip()]), line_offset
+    )
     if context:
         parts.append(" | ".join(context[:3]))
     return " ".join(parts)[:_MAX_ERROR_CHARS]
@@ -257,6 +324,7 @@ class PostgresExecutor:
         self._max_connections = max_connections
         self._pool: ConnectionPool[psycopg.Connection[tuple[Any, ...]]] | None = None
         self._lock = threading.Lock()
+        self._in_use = 0  # connections currently checked out by execute()
 
     @property
     def role(self) -> str:
@@ -294,15 +362,19 @@ class PostgresExecutor:
 
     def execute(self, sql: str, *, row_limit: int) -> QueryResult:
         start = time.perf_counter()
-        deadline = time.monotonic() + self._timeout_s
         try:
             with self._get_pool().connection() as conn:
+                deadline = time.monotonic() + self._timeout_s  # pool wait is not query time
+                with self._lock:
+                    self._in_use += 1
                 try:
                     conn.execute("begin")
                     conn.execute("set transaction read only")
                     conn.execute("set local search_path = marts")
                     columns, rows, truncated = _fetch_bounded(conn, sql, row_limit, deadline)
                 finally:
+                    with self._lock:
+                        self._in_use -= 1
                     _safe_rollback(conn)
         except _DeadlineExceededError as exc:
             raise self._timeout_error() from exc
@@ -313,7 +385,15 @@ class PostgresExecutor:
                 raise SqlExecutionError(
                     f"database connection refused by the read-only role check: {self._role_problem}"
                 ) from exc
-            raise SqlExecutionError("database unavailable: no connection within timeout") from exc
+            if not self._has_live_connections():
+                raise SqlExecutionError(
+                    "database unavailable: cannot connect to the warehouse; nothing ran"
+                ) from exc
+            raise SqlExecutionError(
+                f"database busy: no free connection within {self._pool_timeout_s:g}s; nothing "
+                "ran, try again",
+                busy=True,
+            ) from exc
         except pg_errors.QueryCanceled as exc:
             raise self._timeout_error() from exc
         except psycopg.Error as exc:
@@ -327,6 +407,12 @@ class PostgresExecutor:
             truncated=truncated,
             elapsed_ms=(time.perf_counter() - start) * 1000,
         )
+
+    def _has_live_connections(self) -> bool:
+        """True when other requests hold connections (the pool is busy); False when nobody does
+        and still none was handed out (the database is down or refuses us)."""
+        with self._lock:
+            return self._in_use > 0
 
     def _timeout_error(self) -> SqlExecutionError:
         return SqlExecutionError(
@@ -382,7 +468,12 @@ def _fetch_bounded(
     size = 0
     _set_remaining_timeout(conn, deadline)
     with conn.cursor(name=_CURSOR_NAME) as cur:
-        cur.execute(bounded_select(sql, described))
+        try:
+            cur.execute(bounded_select(sql, described))
+        except pg_errors.QueryCanceled:
+            raise
+        except psycopg.Error as exc:  # the caller's SQL starts _WRAPPER_LINES lines down
+            raise SqlExecutionError(format_db_error(exc, line_offset=_WRAPPER_LINES)) from exc
         while len(rows) <= row_limit:
             _set_remaining_timeout(conn, deadline)
             batch = cur.fetchmany(min(batch_size, row_limit + 1 - len(rows)))
