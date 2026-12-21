@@ -20,7 +20,7 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 - [x] `analyst_ro`: SELECT on marts only, no TEMP/CREATE/DML; timeout + read-only are role defaults only (see M3)
 - [x] REAL Olist data loaded (2026-12-20): `raw._load_metadata.source_kind = local`; 99,441 orders, 112,650 items, 103,886 payments, 99,224 reviews; `dbt build` 141 pass, 1 expected warn (248 orders), 0 errors; `mf validate-configs` clean
   - spot checks (as `analyst_ro`): GMV 2016 44,726.06 / 2017 6,108,492.27 / 2018 7,341,182.41 BRL; top categories health_beauty, watches_gifts, bed_bath_table; on-time rate 0.9323 (96,470 delivered); avg review 4.086; repeat-customer rate 0.0304 (96,096 customers); orders 2016-09-04 → 2018-10-17
-- [x] (fixed 2026-12-20: `intermediate` materialized as tables, see dbt/README.md; real-warehouse rebuild pending) data-engineer: intermittent `deadlock detected` on dbt REBUILDS over existing views (threads 4). dbt-postgres replaces a view via rename + `drop ... cascade`, so two staging views sharing a dependent intermediate view lock the same pg_rewrite rule. Fresh DB/CI unaffected; a re-run passes. Fix: break the cascade (e.g. materialize intermediate or staging as tables) and add a rebuild-twice check.
+- [x] (fixed 2026-12-20: `intermediate` materialized as tables, see dbt/README.md; real warehouse rebuilt clean at 8 threads) data-engineer: intermittent `deadlock detected` on dbt REBUILDS over existing views (threads 4). dbt-postgres replaces a view via rename + `drop ... cascade`, so two staging views sharing a dependent intermediate view lock the same pg_rewrite rule. Fresh DB/CI unaffected; a re-run passes. Fix: break the cascade (e.g. materialize intermediate or staging as tables) and add a rebuild-twice check.
 
 ## Platform (Phase 1 Wave A)
 - [x] compose: Postgres 16 on 127.0.0.1:5433, Langfuse v4 (profile `observability`), api/ui (profile `app`)
@@ -53,7 +53,9 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 
 ## M5: Polish
 - [x] first docs pass: README skeleton (results pending), `docs/architecture.md`, ADRs 0001/0003/0006 + index
-- [ ] ADRs 0002/0004/0005, README results table filled from a real anthropic run
+- [x] docs for the built agent: README security section, architecture (real flow, budgets), ADR-0002 (agent loop, no framework), ADR-0004 (SQL guardrails defence in depth)
+- [ ] ADR for the semantic layer (next free number), ADR-0005, README results table filled from a real anthropic run
+- [x] demo checked in the browser on the fake backend (API + Streamlit, real agent and warehouse; injection refused)
 - [ ] LICENSE file (pyproject declares MIT; needs the owner name, brief still says `CHANGE ME`)
 - [ ] 2-minute demo script; deploy (default: Docker Compose on a small VM)
 
