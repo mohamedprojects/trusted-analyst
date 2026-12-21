@@ -224,7 +224,10 @@ def test_nested_data_url_never_reaches_final_spec() -> None:
 
 
 def test_client_roundtrip_against_real_app() -> None:
+    from trusted_analyst.api.deps import get_agent
+
     app = create_app(Settings(_env_file=None, api_rate_limit_requests=100))  # type: ignore[call-arg]
+    app.dependency_overrides[get_agent] = StubAgent  # the real agent needs a database
     http = TestClient(app)
     answer = ta_client.ask("average order value", client=http)  # type: ignore[arg-type]
     assert answer.status is AnswerStatus.ANSWERED
