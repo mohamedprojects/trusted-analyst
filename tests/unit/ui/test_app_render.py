@@ -54,7 +54,7 @@ def test_every_example_renders(monkeypatch: pytest.MonkeyPatch, question: str) -
     text = all_markdown(at)
     assert "Langfuse trace" in text
     assert f'href="http://lf.test:3000/project/trusted-analyst/traces/{TRACE}"' in text
-    assert "Model stub" in text
+    assert "Model fake: stub" in text  # non-Anthropic answers name their backend
     if expected.rows:
         assert len(at.dataframe) == 1
     else:

@@ -298,3 +298,20 @@ def test_ui_timeout_exceeds_api_timeout(monkeypatch: pytest.MonkeyPatch) -> None
     assert ta_client.request_timeout() == 40.0
     monkeypatch.setenv("API_REQUEST_TIMEOUT_S", "junk")
     assert ta_client.request_timeout() == 130.0
+
+
+def test_model_label_names_the_backend_unless_it_is_anthropic() -> None:
+    from trusted_analyst.contracts import LLMProvider, LLMUsage
+
+    base = stub("What is the average order value?")
+    fake = base.model_copy(
+        update={
+            "model": "claude-sonnet-5-5",
+            "usage": LLMUsage(provider=LLMProvider.FAKE, model="claude-sonnet-5-5"),
+        }
+    )
+    real = fake.model_copy(
+        update={"usage": LLMUsage(provider=LLMProvider.ANTHROPIC, model="claude-sonnet-5-5")}
+    )
+    assert ta_format.model_label(fake) == "fake: claude-sonnet-5-5"
+    assert ta_format.model_label(real) == "claude-sonnet-5-5"

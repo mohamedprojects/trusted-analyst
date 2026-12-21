@@ -96,12 +96,21 @@ def trace_url(trace_id: str | None, host: str | None = None) -> str | None:
     return f"{base}/project/{LANGFUSE_PROJECT_ID}/traces/{trace_id}"
 
 
+def model_label(answer: AgentAnswer) -> str:
+    """The model name, prefixed with the backend unless it is Anthropic, so an answer from the
+    offline `fake` backend (or a free `openai_compat` model) is never mistaken for Claude's."""
+    provider = answer.usage.provider.value
+    if provider == "anthropic" or answer.model.startswith(f"{provider}:"):
+        return answer.model
+    return f"{provider}: {answer.model}"
+
+
 def meta_line_html(answer: AgentAnswer, host: str | None = None) -> str:
     """Footer line (cost, latency, model, path, metrics, trace link) as escaped HTML."""
     parts = [
         f"Cost {esc(format_cost(answer.cost_usd))}",
         f"Latency {esc(format_latency(answer.latency_ms))}",
-        f"Model {esc(answer.model)}",
+        f"Model {esc(model_label(answer))}",
         f"Path {esc(answer.query_path.value)}",
     ]
     if answer.metrics_used:
