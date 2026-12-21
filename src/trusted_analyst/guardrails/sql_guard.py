@@ -63,6 +63,11 @@ if TYPE_CHECKING:
 MAX_SQL_CHARS: Final = 20_000
 MAX_SQL_TOKENS: Final = 5_000
 MAX_NESTING: Final = 64
+# sqlglot's parse time is exponential in nested square brackets (array subscripts and
+# `ARRAY[...]` literals): about 2x per level, ~30 s at depth 20 on Linux. Nothing else measured
+# grows like that (see tests/unit/guardrails/test_round3_regressions.py). Analytics SQL never
+# needs more than a level or two.
+MAX_BRACKET_NESTING: Final = 4
 MAX_GENERATE_SERIES_ROWS: Final = 100_000
 MAX_PAD_LENGTH: Final = 10_000
 
@@ -125,8 +130,15 @@ def _precheck_tokens(sql: str) -> str | None:
     stack: list[int] = []  # unary-chain length in front of each open level
     carried = 0  # sum(stack)
     run = 0  # current chain of unary operators
+    brackets = 0  # current square-bracket depth
     for token in tokens:
         kind = token.token_type
+        if kind is TokenType.L_BRACKET:
+            brackets += 1
+            if brackets > MAX_BRACKET_NESTING:
+                return f"square brackets nested more than {MAX_BRACKET_NESTING} levels deep"
+        elif kind is TokenType.R_BRACKET:
+            brackets = max(0, brackets - 1)
         if kind in _UNARY:
             run += 1
         elif kind in _OPENERS:

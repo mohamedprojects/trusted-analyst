@@ -155,8 +155,14 @@ def _shape_names() -> list[str]:
     return list(ns["SHAPES"])
 
 
+# sqlglot's parse time is exponential in nested square brackets (~2x per level, minutes at the
+# caps on Linux). The guard rejects them on tokens (MAX_BRACKET_NESTING) before parsing, so only
+# the guard mode runs that shape; raw sqlglot never sees it in production.
+_GUARD_ONLY_SHAPES = frozenset({"nested_brackets"})
+
+
 def _run_child(mode: str) -> list[dict[str, Any]]:
-    names = _shape_names()
+    names = [n for n in _shape_names() if mode == "guard" or n not in _GUARD_ONLY_SHAPES]
     proc = subprocess.run(  # noqa: S603 - fixed argv: this interpreter
         [sys.executable, "-c", _CHILD, mode, *names],
         capture_output=True,

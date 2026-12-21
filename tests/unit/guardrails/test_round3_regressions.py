@@ -454,3 +454,31 @@ def test_docstrings_describe_the_representation_and_point_at_real_tests() -> Non
     for name in ("test_round2_regressions.py",):
         assert name in sdoc
         assert (root / "tests" / "unit" / "guardrails" / name).is_file()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select a" + "[" * 5 + "1" + "]" * 5 + " from marts.fct_orders",
+        "select " + "array[" * 5 + "1" + "]" * 5,
+        # the shape that took minutes on Linux: pretty-printed nested subscripts
+        "select\n  a[" + "array[" * 30 + "1" + "]" * 31 + "\nfrom marts.fct_orders",
+    ],
+)
+def test_deep_square_brackets_are_rejected_on_tokens_before_parsing(sql: str) -> None:
+    from trusted_analyst.guardrails import SqlGuard
+    from trusted_analyst.guardrails.sql_guard import MAX_BRACKET_NESTING
+
+    started = time.perf_counter()
+    decision = SqlGuard(row_limit=10).check(sql)
+    assert not decision.allowed
+    assert f"square brackets nested more than {MAX_BRACKET_NESTING}" in decision.reason
+    assert time.perf_counter() - started < 2
+
+
+def test_shallow_square_brackets_still_reach_the_parser() -> None:
+    from trusted_analyst.guardrails import SqlGuard
+
+    sql = "select array[array[1, 2], array[3, 4]] as m from marts.fct_orders limit 1"
+    decision = SqlGuard(row_limit=10).check(sql)
+    assert "square brackets" not in (decision.reason or "")
