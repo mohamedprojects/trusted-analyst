@@ -2,9 +2,9 @@
 
 > An AI analytics agent that answers business questions in plain English over a real data warehouse, and **proves** how often it is right, what it costs, and where it fails.
 
-TrustedAnalyst pairs a modelled warehouse (Olist e-commerce data in Postgres, transformed with dbt) and a governed semantic layer (MetricFlow metrics) with an LLM agent that is meant to answer from those metrics first and fall back to guarded, read-only SQL only when no metric fits. The centrepiece is the evaluation harness: a 179-question golden set with a held-out split, exact result-set scoring, refusal checks for unsafe and unanswerable questions, and publish gates that keep any number that did not come from the real model out of this README.
+TrustedAnalyst pairs a modelled warehouse (Olist e-commerce data in Postgres, transformed with dbt) and a governed semantic layer (MetricFlow metrics) with an LLM agent that answers from those metrics first and falls back to guarded, read-only SQL only when no metric fits. The centrepiece is the evaluation harness: a 179-question golden set with a held-out split, exact result-set scoring, refusal checks for unsafe and unanswerable questions, and publish gates that keep any number that did not come from the real model out of this README.
 
-**Status: the data platform, API, UI and eval harness are built. The agent itself is not built yet, so there are no accuracy, cost or latency results.** See [Project status](#project-status).
+**Status: the data platform, agent, guardrails, API, UI and eval harness are built. No real-model eval has run yet (no API key), so there are no accuracy, cost or latency results.** See [Project status](#project-status).
 
 ## Results
 
@@ -18,13 +18,13 @@ _No eval results yet._
 
 - Loads the Olist Brazilian e-commerce dataset (9 CSVs) into Postgres with Dagster assets, then models it with dbt into staging, intermediate and marts layers (22 models).
 - Defines 8 headline business metrics plus building blocks in a MetricFlow semantic layer, with one written definition per metric in [`dbt/METRICS.md`](dbt/METRICS.md).
-- Exposes a FastAPI service (`/ask`, `/health`, `/metrics`) and a Streamlit chat UI that shows the answer, SQL, table, chart, confidence and trace link. Today both run against a clearly labelled stub agent (`model="stub"`).
-- Includes a Langfuse tracer (self-hosted, compose profile `observability`; no-op without keys). The agent will call it once per question.
+- Exposes a FastAPI service (`/ask`, `/health`, `/metrics`) and a Streamlit chat UI that shows the answer, SQL, table, chart, confidence and trace link. Both serve the real agent by default; `API_USE_STUB_AGENT=true` swaps in a labelled keyword stub (`model="stub"`).
+- Includes a Langfuse tracer (self-hosted, compose profile `observability`; no-op without keys). The agent calls it once per question.
 - Ships an evaluation harness that scores an agent against the golden set and refuses to publish numbers that are not trustworthy.
 
 ## Architecture
 
-Solid boxes exist in the repo. The agent (dashed) is planned for milestones M2 and M3.
+All boxes exist in the repo. 
 
 ```mermaid
 flowchart LR
@@ -36,16 +36,15 @@ flowchart LR
 
     user([User]) --> ui[Streamlit UI]
     ui --> api[FastAPI /ask]
-    api --> agent[/Agent loop - planned/]
-    agent -. metrics .-> sem
-    agent -. guarded read-only SQL .-> marts
-    agent -. traces .-> lf[Langfuse]
+    api --> agent[Agent loop]
+    agent -->|metrics| sem
+    agent -->|guarded SQL| guard[SQL guard + executor as analyst_ro]
+    guard --> marts
+    agent -.-> lf[Langfuse]
 
     evals[Eval harness] --> golden[Golden set + fixtures]
     evals --> agent
     evals --> reports[reports/ + README table]
-
-    style agent stroke-dasharray: 5 5
 ```
 
 Details, data flow of one question and security boundaries: [`docs/architecture.md`](docs/architecture.md).
@@ -75,13 +74,13 @@ On Windows set `PYTHONUTF8=1` and `PYTHONIOENCODING=utf-8` first (dbt and Metric
 
 Data source order (see [`ingestion/README.md`](ingestion/README.md)): the nine CSVs in `data/raw/olist/`, else a Kaggle download if `KAGGLE_USERNAME` and `KAGGLE_KEY` are set, else a committed **synthetic sample** with a loud warning. The sample is for CI and smoke checks only: the eval fixtures come from the real data and the harness refuses to run against anything else.
 
-What `make demo` shows today: the warehouse and the UI/API running against the stub agent. Answers are canned fixtures marked as stub output, not computed from the warehouse. Real answers arrive with the agent (M2/M3).
+What `make demo` shows: the real agent on the offline `fake` LLM backend (the default, no API key). The fake backend replays recorded model responses for a small set of demo questions, but the SQL still goes through the real guard, executor and warehouse, so the rows are computed. The UI footer labels any non-Anthropic answer with its backend, for example `fake: claude-sonnet-5-5`, so it cannot be mistaken for Claude output. Questions outside the recorded set are not answered well on `fake`; set `LLM_PROVIDER` to `anthropic` (needs `ANTHROPIC_API_KEY`) for open-ended questions. `API_USE_STUB_AGENT=true` serves the keyword stub instead (no database, no LLM; UI work only).
 
 Other targets: `make lint`, `make test` (no live LLM), `make semantic` (validate MetricFlow configs), `make eval-smoke`, `make eval`, `make down`. Run `make help` for the list. Deployment: [`docs/deploy.md`](docs/deploy.md).
 
 ## LLM backends
 
-Selected by `LLM_PROVIDER` ([`src/trusted_analyst/config.py`](src/trusted_analyst/config.py)); all model calls will go through one module, `agent/llm.py` (not written yet).
+Selected by `LLM_PROVIDER` ([`src/trusted_analyst/config.py`](src/trusted_analyst/config.py)); all model calls go through one module, [`agent/llm.py`](src/trusted_analyst/agent/llm.py).
 
 | Mode | Needs | Use for | Reported numbers? |
 |---|---|---|---|
@@ -108,17 +107,30 @@ Full methodology and its rationale: [ADR-0003](docs/adr/0003-eval-methodology.md
 ## Design highlights
 
 - **Governed metrics, not schema guessing.** Business definitions (GMV excludes freight, on-time is judged at day grain, repeat customers use valid orders only) are written once in the semantic layer and in `dbt/METRICS.md`. [ADR-0001](docs/adr/0001-postgres-dbt-metricflow.md).
-- **Defence in depth for SQL.** A marts-only read-only role, a per-query read-only transaction and timeout, a PII denylist, hashed customer ids. See [security boundaries](docs/architecture.md#security-boundaries) for which layers exist and which are still planned.
-- **No agent framework.** The brief commits to a hand-written loop on the Anthropic SDK so the design is visible.
+- **Defence in depth for SQL.** Every statement, including those compiled from metrics, passes the same path: an AST allowlist guard, then an executor connected as `analyst_ro`. See [Security](#security) and [ADR-0004](docs/adr/0004-sql-guardrails-defence-in-depth.md).
+- **No agent framework.** A hand-written tool-use loop on the `LLMClient` protocol, with per-request `AgentRunConfig` switches for experiments. [ADR-0002](docs/adr/0002-agent-loop-without-framework.md).
 - **Honest numbers.** Every number in this repo must come from a report; until then it says TODO or pending.
+
+## Security
+
+Enforced in code today (each layer assumes the one before can fail; details in [ADR-0004](docs/adr/0004-sql-guardrails-defence-in-depth.md)):
+
+- **Guarded executor as `analyst_ro`.** `SELECT` on `marts` only. Each query runs in a read-only transaction with a per-query deadline, even if the AST guard is switched off for an experiment ([`executor.py`](src/trusted_analyst/guardrails/executor.py)).
+- **Server-side bounded results.** The query is a server-side cursor; wide cells are cut in the database, rows are fetched in batches up to the row limit, and an over-size result is refused.
+- **AST allowlist guard.** One read-only statement, marts tables only, allowlisted functions and cast types, every column resolved, structure caps on joins/subqueries/CTEs, a forced `LIMIT` ([`sql_guard.py`](src/trusted_analyst/guardrails/sql_guard.py)).
+- **Large-stack sqlglot workers.** All parsing of untrusted SQL runs on 128 MB-stack threads so a deeply nested query cannot crash the process ([`safe_sqlglot.py`](src/trusted_analyst/guardrails/safe_sqlglot.py)).
+- **`temp_file_limit` of 1 GB** on the role (superuser-only setting, so the role cannot raise it).
+- **PII denylist**, including `*` and `t.*` expansion, plus hashed customer keys in the marts.
+
+Known limits are listed in the ADR. Prompt-injection resistance is tested by the golden set's adversarial items but has no measured pass rate yet.
 
 ## Limitations
 
-- The agent, guardrail code and semantic-layer client are not implemented, so there is no accuracy, cost or latency result.
+- No real-model eval has run, so there is no accuracy, cost or latency result. The only runs so far used the `fake` backend, which does not measure model quality and is never quoted.
 - One dataset (Olist, 2016-09 to 2018-10, BRL). Questions about profit, ad spend or later dates are out of scope by design.
 - The golden set is authored by the project, with one reference SQL per question; ambiguous questions accept listed alternatives only.
 - Faithfulness judging needs the real LLM backend and has not run.
-- Streamlit and the API default to a stub agent until the real one is wired in (`src/trusted_analyst/api/deps.py`).
+- The `fake` demo backend answers only a recorded set of questions.
 
 ## Roadmap
 
@@ -126,10 +138,10 @@ Full methodology and its rationale: [ADR-0003](docs/adr/0003-eval-methodology.md
 |---|---|---|
 | M0 | Scaffold, contracts, compose, CI | done (first GitHub CI run pending) |
 | M1 | Data platform: Dagster, dbt, 8 metrics | done |
-| M2 | Agent loop + eval v1, first accuracy number | harness and golden set done; agent not built |
-| M3 | Guardrails; experiments: semantic layer vs raw schema, guardrails on/off | planned |
-| M4 | Langfuse in the agent path, model benchmark (Haiku, Sonnet, Opus) | tracing and UI built; benchmark needs an API key |
-| M5 | Remaining ADRs, results table, demo script, deploy | in progress |
+| M2 | Agent loop + eval v1, first accuracy number | agent, harness and golden set done; first number needs an API key |
+| M3 | Guardrails; experiments: semantic layer vs raw schema, guardrails on/off | guardrails built; experiments not run |
+| M4 | Langfuse in the agent path, model benchmark (Haiku, Sonnet, Opus) | tracing, UI and real-agent wiring built; benchmark needs an API key |
+| M5 | Remaining ADRs (0005 model selection), results table, demo script, deploy | in progress |
 | M6 | Optional Snowflake Cortex Analyst comparison | not started |
 
 ## Project status

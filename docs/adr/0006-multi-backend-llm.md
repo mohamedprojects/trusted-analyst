@@ -1,6 +1,6 @@
 # ADR-0006: Multi-backend LLM client (`fake`, `openai_compat`, `anthropic`)
 
-- Status: accepted (backends planned, not yet implemented)
+- Status: accepted (implemented in `agent/llm.py`)
 - Date: 2026-12-17
 
 ## Context
@@ -27,7 +27,7 @@ Model IDs are configuration and appear nowhere else in code. The usage record ca
 - Positive: provider is recorded in each answer, so a mixed or non-Anthropic run cannot be mistaken for a result.
 - Negative: behaviour differs across models. Prompts tuned on a free model may transfer poorly to Claude, so `openai_compat` results say nothing about final quality, and the docs must not quote them.
 - Negative: tool-use formats differ between the Anthropic and OpenAI-style APIs, so `llm.py` needs an adapter layer that must be kept equivalent. The `fake` backend replays one provider's recorded shape; its fixtures need re-recording when prompts change.
-- Negative: until `llm.py` and `AGENT_FACTORY` exist, nothing is scored (`PROGRESS.md` M2).
+- Negative: no real-model (`anthropic`) run exists yet, so nothing is publishable (`PROGRESS.md` M2).
 - Open: price table for cost accounting is not written. TODO.
 
 ## Alternatives considered
