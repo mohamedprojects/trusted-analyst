@@ -139,7 +139,7 @@ for name in sys.argv[2:]:
         out = "allowed" if d.allowed else "blocked: " + d.reason[:80]
     else:
         try:
-            out = run_sqlglot_safely(raw_work, sql)
+            out = run_sqlglot_safely(raw_work, sql, timeout=120)
         except SqlglotWorkerError as exc:
             out = "worker error: " + exc.kind
     gc.collect()
