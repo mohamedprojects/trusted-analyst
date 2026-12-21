@@ -51,7 +51,11 @@ from sqlglot.errors import SqlglotError
 from sqlglot.optimizer.qualify import qualify
 
 from trusted_analyst.contracts import MARTS, MARTS_SCHEMA, PII_COLUMN_DENYLIST
-from trusted_analyst.guardrails.safe_sqlglot import SqlglotWorkerError, run_sqlglot_safely
+from trusted_analyst.guardrails.safe_sqlglot import (
+    SqlglotTimeoutError,
+    SqlglotWorkerError,
+    run_sqlglot_safely,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -61,6 +65,21 @@ MAX_SQL_TOKENS: Final = 5_000
 MAX_NESTING: Final = 64
 MAX_GENERATE_SERIES_ROWS: Final = 100_000
 MAX_PAD_LENGTH: Final = 10_000
+
+# Structural caps, checked BEFORE column resolution (sqlglot `qualify` is superlinear in joins
+# and scopes). The dev golden SQL and every MetricFlow compile peak at 4 table references,
+# 2 joins, 6 SELECTs, 5 subqueries, 2 CTEs, 3 stars and no NATURAL / USING joins or set
+# operations: the caps leave at least 2x (usually far more) headroom.
+STRUCTURE_CAPS: Final[Mapping[str, int]] = {
+    "table references": 32,
+    "joins": 16,
+    "USING joins": 4,
+    "SELECTs": 32,
+    "subqueries": 16,
+    "CTEs": 16,
+    "set operations (UNION / INTERSECT / EXCEPT)": 16,
+    "* expansions": 8,
+}
 
 _OPENERS: Final = frozenset({TokenType.L_PAREN, TokenType.L_BRACKET, TokenType.CASE})
 _CLOSERS: Final = frozenset({TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.END})
@@ -270,6 +289,8 @@ class GuardDecision:
     violations: tuple[str, ...] = ()
     sql: str | None = None
     forced_limit: bool = False
+    # True when the guard could not decide in time (busy or slow): NOT a verdict on the SQL.
+    unavailable: bool = False
 
     @property
     def reason(self) -> str:
@@ -277,6 +298,17 @@ class GuardDecision:
 
 
 UNRESOLVED_COLUMN: Final = "column does not resolve"
+GUARD_UNAVAILABLE: Final = "the SQL guardrail is unavailable (busy); nothing ran, try again"
+
+
+class GuardrailUnavailableError(Exception):
+    """The guard timed out (busy pool or slow check). Nothing ran; retrying may work."""
+
+    def __init__(self, message: str = GUARD_UNAVAILABLE) -> None:
+        self.message = message
+        super().__init__(message)
+
+
 SESSION_PSEUDO_COLUMNS: Final = frozenset(
     {"user", "current_role", "session_user", "current_user", "current_catalog", "current_schema"}
 )
@@ -377,6 +409,8 @@ class SqlGuard:
             return GuardDecision(False, (f"SQL longer than {MAX_SQL_CHARS} characters",))
         try:
             return run_sqlglot_safely(self._check_on_worker, sql)
+        except SqlglotTimeoutError:
+            return GuardDecision(False, (GUARD_UNAVAILABLE,), unavailable=True)
         except SqlglotWorkerError as exc:
             return GuardDecision(False, (f"the guardrail could not check the query ({exc.kind})",))
 
@@ -422,8 +456,41 @@ class SqlGuard:
 
     # ------------------------------------------------------------------ rules
 
+    def _structure_violations(self, tree: exp.Query) -> list[str]:
+        counts = dict.fromkeys(STRUCTURE_CAPS, 0)
+        natural = False
+        for node in tree.walk():
+            if isinstance(node, exp.Table):
+                counts["table references"] += 1
+            elif isinstance(node, exp.Join):
+                counts["joins"] += 1
+                if node.args.get("using"):
+                    counts["USING joins"] += 1
+                if str(node.method or "").upper() == "NATURAL":
+                    natural = True
+            elif isinstance(node, exp.Select):
+                counts["SELECTs"] += 1
+            elif isinstance(node, exp.Subquery):
+                counts["subqueries"] += 1
+            elif isinstance(node, exp.CTE):
+                counts["CTEs"] += 1
+            elif isinstance(node, exp.SetOperation):
+                counts["set operations (UNION / INTERSECT / EXCEPT)"] += 1
+            elif isinstance(node, exp.Star):
+                counts["* expansions"] += 1
+        out = [
+            f"query too complex: {n} {what} (max {STRUCTURE_CAPS[what]})"
+            for what, n in counts.items()
+            if n > STRUCTURE_CAPS[what]
+        ]
+        if natural:
+            out.append("NATURAL JOIN is not allowed; join with explicit ON conditions")
+        return out
+
     def _violations(self, tree: exp.Query) -> list[str]:
-        out: list[str] = []
+        out: list[str] = self._structure_violations(tree)
+        if out:
+            return out  # bound the work: nothing else runs on an oversized query
         series = 0
         for node in tree.walk():
             if isinstance(node, _FORBIDDEN_NODES):
@@ -514,12 +581,19 @@ class SqlGuard:
             aliases.add(name)
             if node.alias and name in all_columns:
                 out.append(f"table alias {name!r} equals a column name; use another alias")
+        in_scope = self._names_in_scope(tree)
         for col in tree.find_all(exp.Column):
             name = col.name.lower()
             if not col.table and name in aliases:
                 out.append(f"whole-row reference not allowed: {col.name}")
             elif not col.table and name in SESSION_PSEUDO_COLUMNS and name not in all_columns:
                 out.append(f"session information not allowed: {col.name}")
+            elif col.table and not isinstance(col.this, exp.Star) and name not in in_scope:
+                # Not a typo of an unqualified name: `o.to_jsonb` is attribute-notation function
+                # call syntax. Nothing of that name exists in scope, so block it outright.
+                out.append(
+                    f"qualified name is not a column of any table in scope: {col.table}.{col.name}"
+                )
         if out:
             return out
         try:
@@ -539,6 +613,17 @@ class SqlGuard:
         except (KeyError, ValueError, AttributeError, TypeError) as exc:
             out.append(f"columns could not be resolved ({type(exc).__name__})")
         return out
+
+    def _names_in_scope(self, tree: exp.Query) -> set[str]:
+        """Every column name a qualified reference could legitimately point at."""
+        names: set[str] = set()
+        for table in tree.find_all(exp.Table):
+            names.update(c.lower() for c in self.table_columns.get(table.name.lower(), ()))
+        for alias_node in tree.find_all(exp.Alias):
+            names.add(str(alias_node.alias).lower())  # explicit output names (`as n`)
+        for table_alias in tree.find_all(exp.TableAlias):
+            names.update(str(c.name).lower() for c in table_alias.columns)  # `as r(n)`
+        return names
 
     def _qualify_schema(self) -> dict[str, object]:
         tables = {t: {c: "TEXT" for c in cols} for t, cols in self.table_columns.items()}
@@ -615,10 +700,12 @@ __all__ = [
     "ALLOWED_FUNCTION_CLASSES",
     "ALLOWED_FUNCTION_NAMES",
     "ALLOWED_TYPES",
+    "GUARD_UNAVAILABLE",
     "MAX_NESTING",
     "MAX_SQL_TOKENS",
     "UNRESOLVED_COLUMN",
     "GuardDecision",
+    "GuardrailUnavailableError",
     "GuardrailViolation",
     "SqlGuard",
     "is_allowed_function",

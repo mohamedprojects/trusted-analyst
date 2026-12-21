@@ -5,7 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from trusted_analyst.guardrails.sql_guard import GuardrailViolation, SqlGuard
+from trusted_analyst.guardrails.sql_guard import (
+    GuardrailUnavailableError,
+    GuardrailViolation,
+    SqlGuard,
+)
 
 if TYPE_CHECKING:
     from trusted_analyst.contracts import QueryResult, SqlExecutor
@@ -35,11 +39,14 @@ class GuardedSqlRunner:
         return self.guard.row_limit
 
     def run(self, sql: str, *, enable_guardrails: bool = True) -> SqlRun:
-        """Raise `GuardrailViolation` (nothing ran) or `SqlExecutionError` (the DB failed)."""
+        """Raise `GuardrailViolation` (blocked, nothing ran), `GuardrailUnavailableError` (the
+        guard could not decide in time, nothing ran) or `SqlExecutionError` (the DB failed)."""
         if not enable_guardrails:
             result = self.executor.execute(sql, row_limit=self.row_limit)
             return SqlRun(sql=sql, result=result, guarded=False)
         decision = self.guard.check(sql)
+        if decision.unavailable:
+            raise GuardrailUnavailableError(decision.reason)
         if not decision.allowed or decision.sql is None:
             raise GuardrailViolation(decision.violations or ("rejected",))
         result = self.executor.execute(decision.sql, row_limit=self.row_limit)
