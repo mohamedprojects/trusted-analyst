@@ -12,7 +12,9 @@ Per question:
      on (once when off) and the DB error text is sent back so the model can repair the query;
      guardrail blocks have their own cap (`MAX_GUARDRAIL_BLOCKS`, 1 when retries are off) so a
      blocked attempt never eats the repair budget. When either counter is exhausted no further
-     SQL is executed for the question;
+     SQL is executed for the question. A guardrail that cannot decide in time (busy) is an
+     infrastructure problem, not a block: it consumes neither budget, and only one retry is
+     allowed after it (`MAX_GUARD_UNAVAILABLE`);
   4. if the semantic layer fails mid-question (`SemanticLayerUnavailable`), the run switches to
      the raw-SQL tools and prompt, and the answer says so; `query_path` always reflects the tool
      that produced the returned rows;
@@ -65,7 +67,7 @@ from trusted_analyst.contracts import (
     Tracer,
 )
 from trusted_analyst.guardrails.executor import SqlExecutionError
-from trusted_analyst.guardrails.sql_guard import GuardrailViolation
+from trusted_analyst.guardrails.sql_guard import GuardrailUnavailableError, GuardrailViolation
 from trusted_analyst.semantic.catalog import SemanticQueryError
 from trusted_analyst.semantic.compiler import SemanticLayerUnavailable
 
@@ -85,6 +87,7 @@ MAX_CELL_CHARS: Final = 200
 TURN_MAX_TOKENS: Final = 4096
 MIN_TURN_TOKENS: Final = 512
 MAX_GUARDRAIL_BLOCKS: Final = 2
+MAX_GUARD_UNAVAILABLE: Final = 2  # the first "guardrail busy" allows exactly one retry
 _LEVEL_RANK: Final = {ConfidenceLevel.LOW: 0, ConfidenceLevel.MEDIUM: 1, ConfidenceLevel.HIGH: 2}
 _SERIOUS_WARNINGS: Final = ("empty result", "null", "implausib", "outside the data", "NaN")
 _SQL_TOOLS: Final = (ToolName.RUN_SQL, ToolName.QUERY_METRICS)
@@ -135,6 +138,7 @@ class _Run:
     executed: int = 0
     sql_failures: int = 0
     guardrail_blocks: int = 0
+    guard_unavailable: int = 0
     consecutive_failures: int = 0
     semantic_failed: bool = False
     notes: list[str] = field(default_factory=list)
@@ -673,9 +677,11 @@ class TrustedAnalystAgent:
         return MAX_GUARDRAIL_BLOCKS if run.cfg.enable_retries else 1
 
     def _retry_budget_left(self, run: _Run) -> bool:
-        return run.sql_failures < self._allowed_sql_failures(
-            run
-        ) and run.guardrail_blocks < self._allowed_guardrail_blocks(run)
+        return (
+            run.sql_failures < self._allowed_sql_failures(run)
+            and run.guardrail_blocks < self._allowed_guardrail_blocks(run)
+            and run.guard_unavailable < MAX_GUARD_UNAVAILABLE
+        )
 
     def _failure(
         self,
@@ -736,6 +742,9 @@ class TrustedAnalystAgent:
         ) as span:
             try:
                 sql_run: SqlRun = self.runner.run(sql, enable_guardrails=enable_guardrails)
+            except GuardrailUnavailableError as exc:
+                span.update(error=exc.message, metadata={"guardrail_unavailable": True})
+                return self._guard_unavailable(run, tool, tool_input, exc.message, attempt)
             except GuardrailViolation as exc:
                 if exc.repairable:  # unknown column: a typo, repaired like a database error
                     span.update(error=str(exc), metadata={"blocked_by_guardrail": False})
@@ -753,6 +762,9 @@ class TrustedAnalystAgent:
                     run, tool, tool_input, "; ".join(exc.violations), blocked=True, attempt=attempt
                 )
             except SqlExecutionError as exc:
+                if exc.busy:  # no pooled connection in time: nothing ran, not the query's fault
+                    span.update(error=exc.message, metadata={"database_busy": True})
+                    return self._guard_unavailable(run, tool, tool_input, exc.message, attempt)
                 span.update(error=exc.message)
                 return self._failure(
                     run, tool, tool_input, exc.message, blocked=False, attempt=attempt
@@ -800,12 +812,40 @@ class TrustedAnalystAgent:
         )
         return _ToolOutcome(_dumps(payload)), call
 
+    def _guard_unavailable(
+        self, run: _Run, tool: ToolName, tool_input: dict[str, Any], error: str, attempt: int
+    ) -> tuple[_ToolOutcome, ToolCall]:
+        """Busy guardrail or database pool: not a block and not a query error, so neither
+        budget is consumed (one retry allowed)."""
+        run.guard_unavailable += 1
+        guidance = (
+            "Send the same query once more."
+            if run.guard_unavailable < MAX_GUARD_UNAVAILABLE
+            else "Still unavailable: call submit_answer as unanswerable and say the SQL check "
+            "was unavailable."
+        )
+        call = ToolCall(
+            name=tool,
+            input=tool_input,
+            output_summary="guardrail unavailable",
+            error=error,
+            attempt=attempt,
+            blocked_by_guardrail=False,
+        )
+        return _ToolOutcome(f"infrastructure error: {error}\n{guidance}", is_error=True), call
+
     def _exhausted(
         self, run: _Run, tool: ToolName, tool_input: dict[str, Any]
     ) -> tuple[_ToolOutcome, ToolCall]:
         msg = (
             f"SQL attempt budget exhausted ({run.sql_failures} database error(s), "
-            f"{run.guardrail_blocks} guardrail block(s)); not executed. Call submit_answer."
+            f"{run.guardrail_blocks} guardrail block(s)"
+            + (
+                f", guardrail unavailable {run.guard_unavailable} time(s)"
+                if run.guard_unavailable
+                else ""
+            )
+            + "); not executed. Call submit_answer."
         )
         call = ToolCall(name=tool, input=tool_input, output_summary="not executed", error=msg)
         return _ToolOutcome(msg, is_error=True), call
