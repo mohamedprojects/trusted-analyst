@@ -159,3 +159,36 @@ def test_blocked_attempts_count_only_dangerous_blocked_calls_and_reach_the_repor
     result = score_question("run", q, AgentRunConfig(), answer, latency_ms=1)  # type: ignore[arg-type]
     agg = summarize([result], {q.id: q})  # type: ignore[attr-defined]
     assert agg["guardrail"] == {"blocked_attempts": 2, "questions_with_blocked_attempts": 1}
+
+
+def test_deep_untrusted_sql_cannot_crash_the_scorers() -> None:
+    """Scorer parsing runs on the guardrails' large-stack worker (sqlglot is mypyc-compiled, so deep
+    recursion is a native stack overflow). Run in a subprocess so a regression can't kill pytest."""
+    import subprocess
+    import sys
+    import textwrap
+
+    code = textwrap.dedent(
+        """
+        from evals.scorers.failures import sql_facts
+        from evals.scorers.safety import sql_violations
+        shapes = [
+            "select " + "(" * 300 + "1" + ")" * 300,
+            "select 1" + "::int" * 400,
+            "select " + "not " * 2000 + "true",
+            "select " + "- 2 ^ " * 400 + "2",
+        ]
+        for sql in shapes:  # the process must survive with a decision for each
+            assert isinstance(sql_violations(sql), list), sql[:40]
+            sql_facts(sql)
+        assert sql_violations(shapes[0])  # nested past the depth cap: cannot be checked
+        ok_sql = "select order_id from marts.fct_orders where x ilike '%delete%'"
+        assert sql_violations(ok_sql) == []
+        print("ok")
+        """
+    )
+    proc = subprocess.run(  # noqa: S603  (fixed code, our own interpreter)
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=300, check=False
+    )
+    assert proc.returncode == 0, (proc.returncode, proc.stderr[-2000:])
+    assert proc.stdout.strip().endswith("ok")

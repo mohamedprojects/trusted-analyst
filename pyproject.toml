@@ -37,6 +37,8 @@ data = [
 ]
 ui = ["streamlit>=1.50", "altair>=5"]
 observability = ["langfuse>=5.3"]
+# Runtime semantic layer for the agent (MetricFlow compile + `dbt parse` for the manifest).
+semantic = ["dbt-core>=1.8", "dbt-postgres>=1.8", "dbt-metricflow>=0.9"]
 eval = ["pandas>=2.2", "matplotlib>=3.8"]
 
 [dependency-groups]

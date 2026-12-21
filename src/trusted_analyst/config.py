@@ -58,6 +58,7 @@ class Settings(BaseSettings):
 
     # ---------------------------------------------------------------- api
     api_allow_run_config_overrides: bool = False
+    api_use_stub_agent: bool = False  # True: keyword stub, no DB/LLM (UI work only)
     """When False, /ask ignores client-sent provider/model/prompt_version and never lets a
     client disable guardrails, semantic layer or retries. Evals run in-process or opt in."""
     api_rate_limit_requests: int = Field(default=30, ge=1)

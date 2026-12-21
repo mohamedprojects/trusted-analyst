@@ -2521,6 +2521,11 @@ eval = [
 observability = [
     { name = "langfuse" },
 ]
+semantic = [
+    { name = "dbt-core" },
+    { name = "dbt-metricflow" },
+    { name = "dbt-postgres" },
+]
 ui = [
     { name = "altair" },
     { name = "streamlit" },
@@ -2544,8 +2549,11 @@ requires-dist = [
     { name = "dagster-dbt", marker = "extra == 'data'" },
     { name = "dagster-webserver", marker = "extra == 'data'" },
     { name = "dbt-core", marker = "extra == 'data'", specifier = ">=1.8" },
+    { name = "dbt-core", marker = "extra == 'semantic'", specifier = ">=1.8" },
     { name = "dbt-metricflow", marker = "extra == 'data'", specifier = ">=0.9" },
+    { name = "dbt-metricflow", marker = "extra == 'semantic'", specifier = ">=0.9" },
     { name = "dbt-postgres", marker = "extra == 'data'", specifier = ">=1.8" },
+    { name = "dbt-postgres", marker = "extra == 'semantic'", specifier = ">=1.8" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "kaggle", marker = "extra == 'data'" },
@@ -2564,7 +2572,7 @@ requires-dist = [
     { name = "tenacity", specifier = ">=8.2" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]
-provides-extras = ["data", "ui", "observability", "eval"]
+provides-extras = ["data", "ui", "observability", "semantic", "eval"]
 
 [package.metadata.requires-dev]
 dev = [

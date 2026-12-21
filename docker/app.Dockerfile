@@ -13,13 +13,19 @@ WORKDIR /app
 
 # dependency layer first, for caching
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --frozen --no-dev --no-install-project --extra ui --extra observability
+RUN uv sync --frozen --no-dev --no-install-project --extra ui --extra observability --extra semantic
 
-# TODO(orchestrator): LLM_PROVIDER=fake needs the recorded fixtures (tests/fixtures/llm) inside the
-# image; add a COPY once that directory exists, or the fake provider has nothing to replay.
 COPY src ./src
 COPY ui ./ui
-RUN uv sync --frozen --no-dev --extra ui --extra observability
+RUN uv sync --frozen --no-dev --extra ui --extra observability --extra semantic
+
+# Semantic layer: the agent compiles MetricFlow queries from dbt/target/semantic_manifest.json
+# (found from the working directory). `dbt parse` needs no database connection.
+COPY dbt ./dbt
+RUN dbt parse --project-dir dbt --profiles-dir dbt --quiet \
+    && test -f dbt/target/semantic_manifest.json
+# Recorded responses for LLM_PROVIDER=fake (the default): the demo works with no API key.
+COPY tests/fixtures/llm ./tests/fixtures/llm
 
 RUN useradd --create-home app && chown -R app /app
 USER app

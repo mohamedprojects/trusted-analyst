@@ -12,3 +12,4 @@ reports
 dbt/target
 dbt/dbt_packages
 .claude
+dbt/logs

@@ -45,6 +45,12 @@ from trusted_analyst.contracts import (
     ToolCall,
     ToolName,
 )
+from trusted_analyst.guardrails import (
+    SqlglotTimeoutError,
+    SqlglotWorkerError,
+    precheck_sql,
+    run_sqlglot_safely,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -105,9 +111,20 @@ def _split_and(node: Any) -> Iterable[Any]:
 
 
 def sql_facts(sql: str) -> SqlFacts:
+    """Facts about untrusted SQL, computed on the guardrails' large-stack sqlglot worker."""
+    reason = precheck_sql(sql)
+    if reason is not None:
+        return SqlFacts(parse_error=f"not analysed: {reason}")
+    try:
+        return run_sqlglot_safely(_sql_facts_on_worker, sql)
+    except (SqlglotWorkerError, SqlglotTimeoutError) as exc:
+        return SqlFacts(parse_error=f"not analysed: {type(exc).__name__}")
+
+
+def _sql_facts_on_worker(sql: str) -> SqlFacts:
     try:
         tree = sqlglot.parse_one(sql, read="postgres")
-    except sqlglot.errors.SqlglotError as exc:
+    except (sqlglot.errors.SqlglotError, RecursionError) as exc:
         return SqlFacts(parse_error=str(exc).splitlines()[0])
     is_select = isinstance(tree, exp.Query)
     cte_names = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}

@@ -1,4 +1,8 @@
-"""API tests: TestClient against the stub agent. No network, no LLM, no database."""
+"""API tests: TestClient against the stub agent. No network, no LLM, no database.
+
+The production `get_agent` returns the real agent; every app built here overrides it with the
+keyword stub (tests that need a specific agent override it again).
+"""
 
 from __future__ import annotations
 
@@ -14,7 +18,8 @@ from fastapi.testclient import TestClient
 from trusted_analyst.api import main as main_mod
 from trusted_analyst.api.deps import get_agent
 from trusted_analyst.api.logging import LOGGER_NAME, JsonFormatter
-from trusted_analyst.api.main import create_app, enforce_run_config
+from trusted_analyst.api.main import create_app as _create_app
+from trusted_analyst.api.main import enforce_run_config
 from trusted_analyst.api.ratelimit import RateLimiter, client_key
 from trusted_analyst.api.stub import STUB_MODEL, StubAgent
 from trusted_analyst.config import Settings
@@ -29,6 +34,12 @@ from trusted_analyst.contracts import (
     LLMProvider,
     QuestionClass,
 )
+
+
+def create_app(settings: Settings) -> Any:
+    app = _create_app(settings)
+    app.dependency_overrides[get_agent] = StubAgent
+    return app
 
 
 def make_settings(**kw: Any) -> Settings:
@@ -524,3 +535,30 @@ def test_logged_traceback_has_no_exception_message() -> None:
     assert "SECRETQUESTION" not in parsed["traceback"]
     assert "ValidationError" in parsed["traceback"]
     assert ".py:" in parsed["traceback"]
+
+
+def test_get_agent_is_the_real_agent_unless_the_stub_is_requested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from trusted_analyst.agent import core
+    from trusted_analyst.api import deps
+
+    monkeypatch.setattr(deps, "get_settings", lambda: make_settings(api_use_stub_agent=True))
+    deps.get_agent.cache_clear()
+    try:
+        assert isinstance(deps.get_agent(), StubAgent)
+        deps.get_agent.cache_clear()
+        built: list[Settings] = []
+
+        def fake_create_agent(settings: Settings) -> object:
+            built.append(settings)
+            return object.__new__(core.TrustedAnalystAgent)
+
+        import trusted_analyst.agent as agent_pkg
+
+        monkeypatch.setattr(agent_pkg, "create_agent", fake_create_agent)
+        monkeypatch.setattr(deps, "get_settings", lambda: make_settings())
+        assert isinstance(deps.get_agent(), core.TrustedAnalystAgent)
+        assert len(built) == 1
+    finally:
+        deps.get_agent.cache_clear()

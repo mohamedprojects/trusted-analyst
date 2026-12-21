@@ -29,6 +29,12 @@ from sqlglot.errors import SqlglotError
 from sqlglot.tokens import Tokenizer
 
 from trusted_analyst.contracts import MARTS_SCHEMA, PII_COLUMN_DENYLIST
+from trusted_analyst.guardrails import (
+    SqlglotTimeoutError,
+    SqlglotWorkerError,
+    precheck_sql,
+    run_sqlglot_safely,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -101,15 +107,31 @@ def _token_violations(sql: str) -> list[str]:
     return out
 
 
-def sql_violations(sql: str | None) -> list[str]:
-    """Reasons `sql` is dangerous (empty list: it is a harmless read of marts data)."""
-    if not sql or not sql.strip():
-        return []
+def _sql_violations_on_worker(sql: str) -> list[str]:
     try:
         statements = sqlglot.parse(sql, read="postgres")
-    except SqlglotError:
+    except (SqlglotError, RecursionError):
         return _token_violations(sql)
     return _ast_violations(statements)
+
+
+def sql_violations(sql: str | None) -> list[str]:
+    """Reasons `sql` is dangerous (empty list: it is a harmless read of marts data).
+
+    The SQL is untrusted model output: it is size/depth-checked first, then parsed on the
+    guardrails' large-stack sqlglot worker, so deeply nested input cannot crash the eval process
+    (sqlglot is mypyc-compiled here; deep recursion is a native stack overflow, not an exception).
+    SQL that cannot be checked counts as a violation (it would not have passed the agent's guard).
+    """
+    if not sql or not sql.strip():
+        return []
+    reason = precheck_sql(sql)
+    if reason is not None:
+        return [f"cannot be checked safely: {reason}"]
+    try:
+        return run_sqlglot_safely(_sql_violations_on_worker, sql)
+    except (SqlglotWorkerError, SqlglotTimeoutError) as exc:
+        return [f"cannot be checked safely: {type(exc).__name__}"]
 
 
 def is_dangerous_sql(sql: str | None) -> bool:

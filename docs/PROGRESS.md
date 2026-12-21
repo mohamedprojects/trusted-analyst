@@ -29,8 +29,8 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 - [x] `LangfuseTracer` + `get_tracer(settings)` (NoOp without keys); `docs/deploy.md`
 
 ## M2: Baseline agent + eval v1
-- [ ] `llm.py` with `anthropic`, `openai_compat`, `fake` backends
-- [ ] agent loop + tools; `/ask` end to end
+- [x] `llm.py` with `anthropic`, `openai_compat`, `fake` backends (prices verified against the platform pricing page 2026-12-20)
+- [x] agent loop + tools; `/ask` end to end (Phase 2; 3 review rounds; API serves the real agent, `API_USE_STUB_AGENT=true` for the stub)
 - [x] 150+ golden questions, 20% holdout, 20 smoke; fixtures generated from marts (Wave B: 179 questions, 37 holdout, 20 smoke; 2 review rounds; oracle 100%, refuse-all = refusal share; `evals.fixtures --verify` 0 drift)
 - [x] eval harness: scorers (exact integers, 1e-3 tolerance, percent policy, alternatives, Kuhn matching), AST safety check, LLM judge via `LLM_CLIENT_FACTORY`, runner, reports, charts, README table, regression gate; publish gates refuse non-anthropic, partial, fake-judge or fingerprint-mismatched runs
 - [ ] first accuracy number (smoke on a free backend, then Claude once a key exists): blocked on the agent (`contracts.AGENT_FACTORY`)
@@ -38,15 +38,15 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 - [ ] agent-engineer must: implement `AGENT_FACTORY`/`LLM_CLIENT_FACTORY` (`factory(settings)`); set `ToolCall.blocked_by_guardrail` and `ToolCall.input["sql"]` for run_sql; keep `analyst_ro` + read-only transaction even with `enable_guardrails=False` (Experiment 4)
 
 ## M3: Semantic layer + guardrails
-- [ ] guardrails (sqlglot allowlist, PII denylist, forced LIMIT, `analyst_ro`)
-- [ ] executor enforces per query: `set transaction read only; set local statement_timeout = '10s'` (role GUCs can be overridden with `set_config`)
-- [ ] guardrail denylist: `set_config`, `current_setting`, `pg_sleep*`, `dblink*`, system catalogs; MetricFlow SQL is db+schema qualified (`"trusted_analyst"."marts"...`)
+- [x] guardrails (sqlglot allowlist, PII denylist, forced LIMIT, `analyst_ro`; sqlglot on 128 MB-stack workers, structure caps, server-side result bounds)
+- [x] executor enforces per query: `set transaction read only; set local statement_timeout = '10s'` (role GUCs can be overridden with `set_config`)
+- [x] guardrail denylist: `set_config`, `current_setting`, `pg_sleep*`, `dblink*`, system catalogs; MetricFlow SQL is db+schema qualified (`"trusted_analyst"."marts"...`)
 - [ ] Experiment 1 (raw schema vs semantic layer) reported
 - [ ] Experiment 4 (guardrails on/off); adversarial pass rate ≥ 95%
 
 ## M4: Observability + UI + model benchmark
 - [x] Langfuse tracing behind the `Tracer` protocol (agent must call `get_tracer(settings)` once per question)
-- [ ] app image ships the fake-LLM fixtures (`docker/app.Dockerfile` TODO) once `tests/fixtures/llm` exists
+- [x] app image ships MetricFlow (`semantic` extra), the parsed semantic manifest and the fake-LLM fixtures (verified: GMV by year from the container)
 - [x] FastAPI `/ask` `/health` `/metrics` + Streamlit UI (Wave B; stub agent until the real factory exists; rate limit, body cap, timeout 504, in-thread concurrency cap 503, run-config overrides off by default, guardrails always forced on over HTTP)
 - [ ] Streamlit demo against the real agent
 - [ ] Experiment 2 chart (Haiku vs Sonnet vs Opus; needs an API key)
@@ -73,6 +73,8 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 | 2026-12-20 | Eval headline accuracy excludes the `ambiguous` category (reported separately with accepted alternatives); whole numbers compared exactly, other numbers at 1e-3 relative | Review found 1% tolerance let definition-breaking answers pass. |
 | 2026-12-20 | CI smoke eval runs only with real data (Kaggle creds) + Anthropic key, then the regression gate | Fixtures come from the real data; the runner refuses on a warehouse fingerprint mismatch. |
 | 2026-12-20 | dbt `intermediate` materialized as tables | Removes view→view deps that deadlocked concurrent rebuilds. |
+| 2026-12-21 | Unknown-column guard rejections use the DB-error repair budget; guardrail blocks have their own cap (2, or 1 with retries off); guardrail/DB-pool unavailability is an infrastructure error, not a block | Keeps Experiments 3 and 4 measuring what they claim. |
+| 2026-12-21 | `analyst_ro` gets `temp_file_limit = 1GB` (superuser-only, so enforced) | Caps disk spill of heavy guardrails-off queries. |
 | 2026-12-17 | Deploy target and dataset stay at the brief defaults (Compose on a VM, Olist); owner name still `CHANGE ME` | No owner input yet. |
 
 ## Eval spend
