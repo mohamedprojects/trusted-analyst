@@ -10,7 +10,7 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 - [x] `src/trusted_analyst/contracts.py` v0.1.0 and `config.py`
 - [x] contract smoke tests, ruff + mypy --strict clean
 - [x] `.env.example` lists every variable in `config.py`
-- [ ] CI green on GitHub (workflows merged in Phase 1 Wave A; first run pending on push)
+- [x] CI green on GitHub (2026-12-21, run 50886470714 on `eef3c2e`: lint/mypy/pytest + dbt/semantic on the sample; smoke eval skipped until the Anthropic and Kaggle secrets exist)
 
 ## M1: Data platform
 - [x] Dagster assets: Olist CSV → `raw` (idempotent; source = `OLIST_DATA_DIR` → Kaggle → committed synthetic sample; provenance in `raw._load_metadata`)
@@ -74,6 +74,7 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 | 2026-12-18 | Full nightly eval is opt-in (`vars.NIGHTLY_EVAL == 'true'`) | CLAUDE.md cost discipline. |
 | 2026-12-20 | Eval headline accuracy excludes the `ambiguous` category (reported separately with accepted alternatives); whole numbers compared exactly, other numbers at 1e-3 relative | Review found 1% tolerance let definition-breaking answers pass. |
 | 2026-12-20 | CI smoke eval runs only with real data (Kaggle creds) + Anthropic key, then the regression gate | Fixtures come from the real data; the runner refuses on a warehouse fingerprint mismatch. |
+| 2026-12-21 | Guard rejects square brackets nested > 4 deep on tokens (`MAX_BRACKET_NESTING`) | sqlglot parse time doubles per bracket level (pure-Python build on Linux: ~30 s at depth 20), so the 64-level nesting cap still let one query pin a guard worker. Found by CI. |
 | 2026-12-20 | dbt `intermediate` materialized as tables | Removes view→view deps that deadlocked concurrent rebuilds. |
 | 2026-12-21 | Unknown-column guard rejections use the DB-error repair budget; guardrail blocks have their own cap (2, or 1 with retries off); guardrail/DB-pool unavailability is an infrastructure error, not a block | Keeps Experiments 3 and 4 measuring what they claim. |
 | 2026-12-21 | `analyst_ro` gets `temp_file_limit = 1GB` (superuser-only, so enforced) | Caps disk spill of heavy guardrails-off queries. |
