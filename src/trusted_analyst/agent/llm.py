@@ -539,6 +539,16 @@ _FINISH_TO_STOP: Final = {
 }
 
 
+# Key on a tool_use block holding the Chat Completions tool call's non-standard fields, echoed back
+# to the same provider on the next turn. Only the openai_compat backend sets or reads it.
+OPENAI_EXTRA_KEY: Final = "_openai_extra"
+
+
+def _extras_of(block: Mapping[str, Any]) -> dict[str, Any]:
+    extra = block.get(OPENAI_EXTRA_KEY)
+    return dict(extra) if isinstance(extra, dict) else {}
+
+
 def _text_of(content: Any) -> str:
     if isinstance(content, str):
         return content
@@ -561,6 +571,7 @@ def to_openai_messages(system: str, messages: Sequence[Mapping[str, Any]]) -> li
             text = "".join(str(b.get("text", "")) for b in blocks if b.get("type") == "text")
             calls = [
                 {
+                    **_extras_of(b),
                     "id": str(b["id"]),
                     "type": "function",
                     "function": {
@@ -626,14 +637,18 @@ def from_openai_message(message: Any) -> list[dict[str, Any]]:
                 args = {"value": args}
         except (TypeError, json.JSONDecodeError):
             args = {"_invalid_json": str(raw_args)[:2000]}
-        blocks.append(
-            {
-                "type": "tool_use",
-                "id": str(getattr(call, "id", None) or f"call_{i}"),
-                "name": str(getattr(fn, "name", "")),
-                "input": args,
-            }
-        )
+        block: dict[str, Any] = {
+            "type": "tool_use",
+            "id": str(getattr(call, "id", None) or f"call_{i}"),
+            "name": str(getattr(fn, "name", "")),
+            "input": args,
+        }
+        extra = getattr(call, "model_extra", None)
+        if isinstance(extra, dict) and extra:
+            # Provider fields the model needs back verbatim (Gemini 3: extra_content.google.
+            # thought_signature, without which the next request is rejected with HTTP 400).
+            block[OPENAI_EXTRA_KEY] = dict(extra)
+        blocks.append(block)
     return blocks
 
 

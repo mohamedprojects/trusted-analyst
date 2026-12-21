@@ -14,6 +14,7 @@ from tenacity import wait_none
 
 from tests.unit.agent.conftest import RecordingTracer
 from trusted_analyst.agent.llm import (
+    OPENAI_EXTRA_KEY,
     AnthropicLLMClient,
     LLMProviderError,
     OpenAICompatLLMClient,
@@ -278,6 +279,51 @@ def test_openai_tool_calls_translate_back() -> None:
     assert blocks[2]["id"] == "call_1"
     assert "_invalid_json" in blocks[2]["input"]
     assert blocks[3]["input"] == {"value": [1]}
+
+
+def test_provider_extras_on_tool_calls_are_sent_back() -> None:
+    """Gemini 3 rejects the next turn (HTTP 400) unless each call's thought_signature returns."""
+    from openai.types.chat import ChatCompletionMessage
+
+    extra = {"extra_content": {"google": {"thought_signature": "sig=="}}}
+    msg = ChatCompletionMessage.model_validate(
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "list_metrics", "arguments": "{}"},
+                    **extra,
+                }
+            ],
+        }
+    )
+    blocks = from_openai_message(msg)
+    assert blocks[0][OPENAI_EXTRA_KEY] == extra
+    history = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": blocks},
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "c1", "content": "[]"}],
+        },
+    ]
+    call = to_openai_messages("sys", history)[2]["tool_calls"][0]
+    assert call["extra_content"] == extra["extra_content"]
+    assert call["id"] == "c1"
+    assert call["function"] == {"name": "list_metrics", "arguments": "{}"}
+    assert OPENAI_EXTRA_KEY not in call
+    plain = from_openai_message(
+        ChatCompletionMessage.model_validate(
+            {
+                "role": "assistant",
+                "tool_calls": [{**msg.tool_calls[0].model_dump(exclude={"extra_content"})}],
+            }  # type: ignore[index]
+        )
+    )
+    assert OPENAI_EXTRA_KEY not in plain[0]
 
 
 class FakeCompletions:
