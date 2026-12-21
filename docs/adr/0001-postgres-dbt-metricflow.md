@@ -18,7 +18,7 @@ The project must be runnable by a stranger with `git clone` and Docker, cost not
 ## Consequences
 
 - Positive: zero cloud cost, reproducible in CI on a Postgres service container, one `make demo`. The warehouse fingerprint used by the eval harness (order count, GMV, date range) is cheap to compute.
-- Positive: metric definitions become code and tests, not prompt text (see the planned ADR-0002 on the semantic layer).
+- Positive: metric definitions become code and tests, not prompt text (see a planned ADR on the semantic layer (number to be assigned)).
 - Negative: Postgres is row-oriented and single node. This is fine at 100k orders; the results say nothing about warehouse-scale performance.
 - Negative: MetricFlow is built for warehouses like Snowflake and BigQuery. On Postgres it works (`mf validate-configs` is clean) but each `mf` call takes about 10 seconds because it loads the manifest ([`dbt/METRICS.md`](../../dbt/METRICS.md)). The agent's semantic-layer client will need to cache or batch; that is not designed yet.
 - Negative: MetricFlow SQL is database- and schema-qualified, so the guardrail must accept that form ([`PROGRESS.md`](../PROGRESS.md) M3).
@@ -32,4 +32,4 @@ The project must be runnable by a stranger with `git clone` and Docker, cost not
 | Snowflake, BigQuery or Databricks as the primary warehouse | Needs an account and credits, cannot run in a fork's CI, and hides the setup the demo should show. Kept as optional M6 comparison. |
 | DuckDB | Great for local analytics, but gives no real role system, so the "read-only role on marts only" boundary could not be demonstrated at the database level. |
 | Hand-written `semantic/metrics.yml` plus a compiler | This was the brief's documented fallback if MetricFlow blocked. It did not block, so the fallback was not needed. |
-| No semantic layer, schema text only | Rejected for accuracy and safety reasons; this is to be tested as Experiment 1 and written up in the planned ADR-0002. TODO: result pending. |
+| No semantic layer, schema text only | Rejected for accuracy and safety reasons; this is to be tested as Experiment 1 and written up in a planned ADR. TODO: result pending. |
