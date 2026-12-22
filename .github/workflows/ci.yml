@@ -130,6 +130,14 @@ jobs:
           DBT_PROFILES_DIR: .
           PYTHONUTF8: "1"
         run: uv run --extra data mf validate-configs
+      # The read-only role, executor and guardrail tests need a real Postgres. Tests that compare
+      # with the real Olist numbers skip themselves on the sample; REQUIRE_DB_TESTS turns any
+      # other skip (database unreachable, marts missing) into a failure.
+      - name: Database tests
+        if: steps.detect.outputs.dbt == 'true'
+        env:
+          REQUIRE_DB_TESTS: "1"
+        run: uv run pytest tests/db
       - name: Eval fixtures present and fresh (no DB)
         if: steps.detect.outputs.evals == 'true'
         run: uv run python -m evals.fixtures --check

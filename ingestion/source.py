@@ -78,7 +78,7 @@ def resolve_source(
 ) -> DataSource:
     """Pick where the CSVs come from, in this order.
 
-    1. all nine files already in `OLIST_DATA_DIR` -> LOCAL
+    1. all nine files already in `OLIST_DATA_DIR` -> LOCAL (SAMPLE if it is the sample folder)
     2. some but not all nine files there -> `DataSourceError` (never silently mix in the sample)
     3. Kaggle credentials set -> download into `OLIST_DATA_DIR` -> KAGGLE
     4. `OLIST_ALLOW_SAMPLE_FALLBACK` (default true) -> committed synthetic sample -> SAMPLE
@@ -89,7 +89,9 @@ def resolve_source(
 
     absent = missing_files(directory)
     if not absent:
-        return DataSource(directory, SourceKind.LOCAL)
+        # Pointing OLIST_DATA_DIR at the committed sample (CI does) does not make it real data.
+        is_sample = directory.resolve() == SAMPLE_DIR.resolve()
+        return DataSource(directory, SourceKind.SAMPLE if is_sample else SourceKind.LOCAL)
     if len(absent) < len(OLIST_TABLES):
         raise DataSourceError(
             f"{directory} holds only part of the Olist dataset; missing: {', '.join(absent)}. "

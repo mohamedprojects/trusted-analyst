@@ -122,6 +122,12 @@ def test_resolve_prefers_local_files(tmp_path: Path) -> None:
     assert missing_files(tmp_path) == []
 
 
+def test_the_sample_folder_is_never_labelled_as_real_data() -> None:
+    source = resolve_source(_settings(olist_data_dir=SAMPLE_DIR))
+    assert source.kind is SourceKind.SAMPLE
+    assert source.directory == SAMPLE_DIR
+
+
 def test_resolve_downloads_from_kaggle_when_credentials_exist(tmp_path: Path) -> None:
     target = tmp_path / "olist"
     calls: list[Path] = []
