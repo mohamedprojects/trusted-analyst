@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "dbt-docs",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": ["run", "--extra", "data", "dbt", "docs", "serve", "--project-dir", "dbt", "--profiles-dir", "dbt", "--port", "8081", "--no-browser"],
+      "port": 8081
+    }
+  ]
+}
