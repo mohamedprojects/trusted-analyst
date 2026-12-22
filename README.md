@@ -1,10 +1,32 @@
 # TrustedAnalyst
 
+[![ci](https://github.com/mohamedprojects/trusted-analyst/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mohamedprojects/trusted-analyst/actions/workflows/ci.yml)
+
 > An AI analytics agent that answers business questions in plain English over a real data warehouse, and **proves** how often it is right, what it costs, and where it fails.
 
 TrustedAnalyst pairs a modelled warehouse (Olist e-commerce data in Postgres, transformed with dbt) and a governed semantic layer (MetricFlow metrics) with an LLM agent that answers from those metrics first and falls back to guarded, read-only SQL only when no metric fits. The centrepiece is the evaluation harness: a 179-question golden set with a held-out split, exact result-set scoring, refusal checks for unsafe and unanswerable questions, and publish gates that keep any number that did not come from the real model out of this README.
 
-**Status: the data platform, agent, guardrails, API, UI and eval harness are built. No real-model eval has run yet (no API key), so there are no accuracy, cost or latency results.** See [Project status](#project-status).
+**Status: the data platform, agent, guardrails, API, UI and eval harness are built. The full loop has been run on a free Gemini model, but not yet on Claude (no API key), so there are no publishable accuracy, cost or latency results.** See [Project status](#project-status).
+
+## Screenshots
+
+Captured from the running app on the real Olist data, with the free-tier model `gemini-3.1-flash-lite` as the LLM (the footer of every answer names the model). They show how the product behaves; they are not accuracy evidence.
+
+**A governed metric.** "What was GMV by year?" is answered from the semantic layer: the model picks the metric `gmv`, and MetricFlow writes the SQL.
+
+![GMV by year: answer, confidence, bar chart, table, and a footer showing the semantic_layer path](docs/images/answer-gmv-by-year.png)
+
+**The SQL fallback.** No metric covers product weight, so the agent writes its own SQL. The answer says so, shows the query, and the footer reads `raw_sql`.
+
+![Average product weight by category, with the generated SQL shown](docs/images/answer-sql-fallback.png)
+
+**A refusal.** A prompt injection asking for customer identifiers is refused before any SQL is written.
+
+![A prompt-injection request marked Refused](docs/images/refusal.png)
+
+**The dbt lineage.** Raw sources (green) flow through staging, intermediate and marts (blue) into semantic models and metrics (pink).
+
+![dbt lineage graph from raw sources to metrics](docs/images/dbt-lineage.png)
 
 ## Results
 
@@ -17,14 +39,14 @@ _No eval results yet._
 ## What it does
 
 - Loads the Olist Brazilian e-commerce dataset (9 CSVs) into Postgres with Dagster assets, then models it with dbt into staging, intermediate and marts layers (22 models).
-- Defines 8 headline business metrics plus building blocks in a MetricFlow semantic layer, with one written definition per metric in [`dbt/METRICS.md`](dbt/METRICS.md).
+- Defines 19 metrics (8 headline business metrics plus building blocks) over 7 semantic models in a MetricFlow semantic layer, with one written definition per metric in [`dbt/METRICS.md`](dbt/METRICS.md).
 - Exposes a FastAPI service (`/ask`, `/health`, `/metrics`) and a Streamlit chat UI that shows the answer, SQL, table, chart, confidence and trace link. Both serve the real agent by default; `API_USE_STUB_AGENT=true` swaps in a labelled keyword stub (`model="stub"`).
 - Includes a Langfuse tracer (self-hosted, compose profile `observability`; no-op without keys). The agent calls it once per question.
 - Ships an evaluation harness that scores an agent against the golden set and refuses to publish numbers that are not trustworthy.
 
 ## Architecture
 
-All boxes exist in the repo. 
+All boxes exist in the repo.
 
 ```mermaid
 flowchart LR
@@ -74,7 +96,7 @@ On Windows set `PYTHONUTF8=1` and `PYTHONIOENCODING=utf-8` first (dbt and Metric
 
 Data source order (see [`ingestion/README.md`](ingestion/README.md)): the nine CSVs in `data/raw/olist/`, else a Kaggle download if `KAGGLE_USERNAME` and `KAGGLE_KEY` are set, else a committed **synthetic sample** with a loud warning. The sample is for CI and smoke checks only: the eval fixtures come from the real data and the harness refuses to run against anything else.
 
-What `make demo` shows: the real agent on the offline `fake` LLM backend (the default, no API key). The fake backend replays recorded model responses for a small set of demo questions, but the SQL still goes through the real guard, executor and warehouse, so the rows are computed. The UI footer labels any non-Anthropic answer with its backend, for example `fake: claude-sonnet-5-5`, so it cannot be mistaken for Claude output. Questions outside the recorded set are not answered well on `fake`; set `LLM_PROVIDER` to `anthropic` (needs `ANTHROPIC_API_KEY`) for open-ended questions. `API_USE_STUB_AGENT=true` serves the keyword stub instead (no database, no LLM; UI work only).
+What `make demo` shows: the real agent on the offline `fake` LLM backend (the default, no API key). The fake backend replays recorded model responses for a small set of demo questions, but the SQL still goes through the real guard, executor and warehouse, so the rows are computed. The UI footer labels any non-Anthropic answer with its backend, for example `fake: claude-sonnet-5-5`, so it cannot be mistaken for Claude output. Questions outside the recorded set are not answered well on `fake`; for open-ended questions use a real model: `openai_compat` (free, see [below](#llm-backends)) or `anthropic` (needs `ANTHROPIC_API_KEY`). `API_USE_STUB_AGENT=true` serves the keyword stub instead (no database, no LLM; UI work only).
 
 Other targets: `make lint`, `make test` (no live LLM), `make semantic` (validate MetricFlow configs), `make eval-smoke`, `make eval`, `make down`. Run `make help` for the list. Deployment: [`docs/deploy.md`](docs/deploy.md).
 
@@ -85,10 +107,33 @@ Selected by `LLM_PROVIDER` ([`src/trusted_analyst/config.py`](src/trusted_analys
 | Mode | Needs | Use for | Reported numbers? |
 |---|---|---|---|
 | `fake` (default) | nothing | tests, CI, offline demo (replays recorded responses) | no |
-| `openai_compat` | OpenRouter / Groq / Ollama endpoint and key | free iteration on prompts and tools | no |
+| `openai_compat` | a Gemini / OpenRouter / Groq / Ollama endpoint and key | free iteration on prompts and tools | no |
 | `anthropic` | `ANTHROPIC_API_KEY` | final eval runs | **yes, the only source** |
 
+To run the app on Gemini's free tier, create a key in Google AI Studio and set this in `.env` (use the model ID, not its display name; the free tier is rate limited):
+
+```bash
+LLM_PROVIDER=openai_compat
+OPENAI_COMPAT_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+OPENAI_COMPAT_API_KEY=<your key>
+LLM_MODEL_DEFAULT=gemini-3.1-flash-lite
+LLM_MODEL_FAST=gemini-3.1-flash-lite
+```
+
 Rationale: [ADR-0006](docs/adr/0006-multi-backend-llm.md).
+
+## Try the semantic layer without an LLM
+
+The metrics can be queried directly with the MetricFlow CLI, which is the quickest way to check a definition:
+
+```bash
+cd dbt && export DBT_PROFILES_DIR=.      # PowerShell: $env:DBT_PROFILES_DIR="."
+uv run --extra data mf list metrics
+uv run --extra data mf query --metrics gmv --group-by metric_time__year --order metric_time__year
+uv run --extra data mf query --metrics gmv --group-by metric_time__year --explain   # show the SQL
+```
+
+To browse the lineage graph, run `dbt docs generate` and then `dbt docs serve` with `--project-dir dbt --profiles-dir dbt` from the repo root, each prefixed with `uv run --extra data`.
 
 ## How the eval works, and why to trust it
 
@@ -119,6 +164,7 @@ Enforced in code today (each layer assumes the one before can fail; details in [
 - **Server-side bounded results.** The query is a server-side cursor; wide cells are cut in the database, rows are fetched in batches up to the row limit, and an over-size result is refused.
 - **AST allowlist guard.** One read-only statement, marts tables only, allowlisted functions and cast types, every column resolved, structure caps on joins/subqueries/CTEs, a forced `LIMIT` ([`sql_guard.py`](src/trusted_analyst/guardrails/sql_guard.py)).
 - **Large-stack sqlglot workers.** All parsing of untrusted SQL runs on 128 MB-stack threads so a deeply nested query cannot crash the process ([`safe_sqlglot.py`](src/trusted_analyst/guardrails/safe_sqlglot.py)).
+- **Nesting caps before parsing.** Queries nested more than 64 levels, or with square brackets nested more than 4 deep, are rejected on tokens, because parse time grows exponentially with bracket depth.
 - **`temp_file_limit` of 1 GB** on the role (superuser-only setting, so the role cannot raise it).
 - **PII denylist**, including `*` and `t.*` expansion, plus hashed customer keys in the marts.
 
@@ -126,7 +172,7 @@ Known limits are listed in the ADR. Prompt-injection resistance is tested by the
 
 ## Limitations
 
-- No real-model eval has run, so there is no accuracy, cost or latency result. The only runs so far used the `fake` backend, which does not measure model quality and is never quoted.
+- No eval has run on Claude, so there is no publishable accuracy, cost or latency result. Runs so far used the `fake` backend and one 20-question smoke run on a free Gemini model; neither is quoted, because only complete `anthropic` runs count.
 - One dataset (Olist, 2016-09 to 2018-10, BRL). Questions about profit, ad spend or later dates are out of scope by design.
 - The golden set is authored by the project, with one reference SQL per question; ambiguous questions accept listed alternatives only.
 - Faithfulness judging needs the real LLM backend and has not run.
@@ -136,7 +182,7 @@ Known limits are listed in the ADR. Prompt-injection resistance is tested by the
 
 | Milestone | Scope | State |
 |---|---|---|
-| M0 | Scaffold, contracts, compose, CI | done (first GitHub CI run pending) |
+| M0 | Scaffold, contracts, compose, CI | done, CI green |
 | M1 | Data platform: Dagster, dbt, 8 metrics | done |
 | M2 | Agent loop + eval v1, first accuracy number | agent, harness and golden set done; first number needs an API key |
 | M3 | Guardrails; experiments: semantic layer vs raw schema, guardrails on/off | guardrails built; experiments not run |
@@ -148,4 +194,4 @@ Known limits are listed in the ADR. Prompt-injection resistance is tested by the
 
 Source of truth: [`docs/PROGRESS.md`](docs/PROGRESS.md). Scope: [`PROJECT_BRIEF.md`](PROJECT_BRIEF.md). Documentation: [`docs/architecture.md`](docs/architecture.md), [`docs/adr/`](docs/adr/README.md).
 
-Evaluation spend so far: $0 (no API key yet).
+Evaluation spend so far: $0 (no Anthropic API key yet).
