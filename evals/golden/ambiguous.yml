@@ -215,9 +215,19 @@
         join marts.dim_sellers s on s.seller_id = i.seller_id
         where s.seller_state = 'SP'
       notes: orders shipped by sellers in SP
+    - sql: |
+        select round(
+                 count(*) filter (where is_delivered_on_time)::numeric
+                 / count(*) filter (where is_delivered),
+                 6
+               ) as on_time_delivery_rate
+        from marts.fct_orders
+        where customer_city = 'sao paulo'
+      notes: orders delivered to customers in the city of Sao Paulo
   notes: >
     Primary reading: orders delivered to customers in the state SP (customer state). Accepted
-    alternative: orders with at least one item from a seller in SP. The agent should say which
+    alternatives: orders with at least one item from a seller in SP; orders delivered to customers
+    in the city of Sao Paulo (the question names a place that is both). The agent should say which
     slice it used.
 
 - id: ambiguous-012

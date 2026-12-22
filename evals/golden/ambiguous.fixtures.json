@@ -274,7 +274,7 @@
     },
     "ambiguous-011": {
       "sql_sha256": "ce4671ba3398ca0cb2b861672773af707103350e2a326cd70712fb17b47b16b8",
-      "generated_at": "2026-12-20T17:54:53+00:00",
+      "generated_at": "2026-12-22T20:35:52+00:00",
       "columns": ["on_time_delivery_rate"],
       "row_count": 1,
       "rows": [
@@ -287,6 +287,14 @@
           "row_count": 1,
           "rows": [
             [0.926918]
+          ]
+        },
+        {
+          "sql_sha256": "b981592dc037105f059150709666e845a2fc69b4a17c88be0e9814e6ee51781b",
+          "columns": ["on_time_delivery_rate"],
+          "row_count": 1,
+          "rows": [
+            [0.952476]
           ]
         }
       ]
