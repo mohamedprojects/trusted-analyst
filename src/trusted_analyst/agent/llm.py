@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, runtime_checka
 
 from pydantic import BaseModel, ConfigDict
 from tenacity import (
+    RetryCallState,
     Retrying,
     retry_if_exception,
     stop_after_attempt,
@@ -225,7 +226,25 @@ class ChatResponse(BaseModel):
 
 
 class LLMProviderError(RuntimeError):
-    """The provider failed after retries (or the request was invalid)."""
+    """The provider failed after retries (or the request was invalid).
+
+    `str(exc)` is the technical detail; `user_message` is what an end user should read.
+    """
+
+    def __init__(self, detail: str, *, status_code: int | None = None) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+
+    @property
+    def user_message(self) -> str:
+        if self.status_code == 429:
+            return (
+                "The AI model is receiving too many requests right now. "
+                "Please wait a minute and ask again."
+            )
+        if self.status_code is not None and self.status_code >= 500:
+            return "The AI model is temporarily unavailable. Please try again in a few minutes."
+        return "The AI model returned an error, so this question could not be answered."
 
 
 @runtime_checkable
@@ -410,12 +429,48 @@ class BaseLLMClient:
         )
 
 
+# Longest pause a provider may ask for before we give up instead of keeping the user waiting.
+MAX_PROVIDER_WAIT_S: Final = 60.0
+_RETRY_DELAY_IN_BODY: Final = re.compile(r"""retryDelay['"]?\s*:\s*['"](\d+(?:\.\d+)?)s""")
+
+
+def provider_wait_s(exc: BaseException | None) -> float | None:
+    """How long the provider asked us to wait, or None when it did not say.
+
+    Reads the `Retry-After` header in seconds (Anthropic, OpenAI-style APIs; an HTTP date is
+    ignored), else Gemini's `retryDelay: "31s"` in the error body.
+    """
+    headers = getattr(getattr(exc, "response", None), "headers", None)
+    raw = headers.get("retry-after") if headers is not None else None
+    if raw is not None:
+        try:
+            seconds = float(raw)
+        except ValueError:
+            seconds = -1.0
+        if 0 <= seconds < float("inf"):
+            return seconds
+    found = _RETRY_DELAY_IN_BODY.search(str(getattr(exc, "body", None) or ""))
+    return float(found.group(1)) if found else None
+
+
 def _retrying(
     max_retries: int, is_retryable: Callable[[BaseException], bool], wait: wait_base
 ) -> Retrying:
+    def failure(state: RetryCallState) -> BaseException | None:
+        return state.outcome.exception() if state.outcome is not None else None
+
+    def wait_at_least_what_was_asked(state: RetryCallState) -> float:
+        return max(wait(state), provider_wait_s(failure(state)) or 0.0)
+
+    out_of_attempts = stop_after_attempt(max_retries + 1)
+
+    def give_up(state: RetryCallState) -> bool:
+        asked = provider_wait_s(failure(state)) or 0.0
+        return out_of_attempts(state) or asked > MAX_PROVIDER_WAIT_S
+
     return Retrying(
-        stop=stop_after_attempt(max_retries + 1),
-        wait=wait,
+        stop=give_up,
+        wait=wait_at_least_what_was_asked,
         retry=retry_if_exception(is_retryable),
         reraise=True,
     )
@@ -483,7 +538,7 @@ class AnthropicLLMClient(BaseLLMClient):
         try:
             response = retrying(self._client.messages.create, **kwargs)
         except Exception as exc:
-            raise LLMProviderError(_describe_error(exc)) from exc
+            raise _provider_error(exc) from exc
         usage = response.usage
         return RawTurn(
             content=[_block_to_dict(b) for b in response.content],
@@ -517,6 +572,13 @@ def _block_to_dict(block: Any) -> dict[str, Any]:
     if callable(to_dict):
         return dict(to_dict())
     return dict(block.model_dump(exclude_none=True))  # pragma: no cover - older SDKs
+
+
+def _provider_error(exc: BaseException) -> LLMProviderError:
+    status = getattr(exc, "status_code", None)
+    return LLMProviderError(
+        _describe_error(exc), status_code=status if isinstance(status, int) else None
+    )
 
 
 def _describe_error(exc: BaseException) -> str:
@@ -705,7 +767,7 @@ class OpenAICompatLLMClient(BaseLLMClient):
         try:
             response = retrying(self._client.chat.completions.create, **kwargs)
         except Exception as exc:
-            raise LLMProviderError(_describe_error(exc)) from exc
+            raise _provider_error(exc) from exc
         if not getattr(response, "choices", None):
             raise LLMProviderError("openai_compat: response has no choices")
         choice = response.choices[0]

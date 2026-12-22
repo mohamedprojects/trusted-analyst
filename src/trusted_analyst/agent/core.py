@@ -88,6 +88,8 @@ TURN_MAX_TOKENS: Final = 4096
 MIN_TURN_TOKENS: Final = 512
 MAX_GUARDRAIL_BLOCKS: Final = 2
 MAX_GUARD_UNAVAILABLE: Final = 2  # the first "guardrail busy" allows exactly one retry
+# What models write in `interpretation` when they mean "nothing to interpret".
+_NO_INTERPRETATION: Final = frozenset({"", "none", "none.", "n/a", "na", "null", "empty", "-"})
 _LEVEL_RANK: Final = {ConfidenceLevel.LOW: 0, ConfidenceLevel.MEDIUM: 1, ConfidenceLevel.HIGH: 2}
 _SERIOUS_WARNINGS: Final = ("empty result", "null", "implausib", "outside the data", "NaN")
 _SQL_TOOLS: Final = (ToolName.RUN_SQL, ToolName.QUERY_METRICS)
@@ -340,7 +342,9 @@ class TrustedAnalystAgent:
             try:
                 answer = self._run(run)
             except LLMProviderError as exc:
-                answer = self._error_answer_for(run, f"LLM provider error: {exc}")
+                answer = self._error_answer_for(
+                    run, exc.user_message, detail=f"LLM provider error: {exc}"
+                )
             except Exception as exc:
                 logger.exception("agent run failed")
                 answer = self._error_answer_for(run, f"internal error: {type(exc).__name__}")
@@ -922,6 +926,12 @@ class TrustedAnalystAgent:
             level = ConfidenceLevel.MEDIUM
         reason = str(data.get("confidence_reason", "")).strip() or "no reason given"
         assumptions = [str(a) for a in data.get("assumptions") or [] if str(a).strip()]
+        interpretation = str(data.get("interpretation") or "").strip()
+        if status is AnswerStatus.ANSWERED and interpretation.lower() not in _NO_INTERPRETATION:
+            # The user may have meant something else, however sound the query is.
+            level = _cap_level(level, ConfidenceLevel.MEDIUM)
+            reason = f"{reason.rstrip('. ')}; the question has more than one reasonable reading"
+            assumptions.insert(0, f"Interpretation: {interpretation}")
         chart_hint = data.get("chart")
         stored: StoredResult | None = None
         if status is AnswerStatus.ANSWERED:
@@ -1052,13 +1062,14 @@ class TrustedAnalystAgent:
             created_at=datetime.now(UTC),
         )
 
-    def _error_answer_for(self, run: _Run, message: str) -> AgentAnswer:
+    def _error_answer_for(self, run: _Run, message: str, *, detail: str = "") -> AgentAnswer:
+        """`message` is for the user; `detail` (technical) goes to the confidence reason."""
         answer = self._answer(
             run,
             AnswerStatus.ERROR,
             message,
             level=ConfidenceLevel.LOW,
-            reason="the run did not complete",
+            reason="the run did not complete" + (f": {detail}" if detail else ""),
         )
         return answer
 

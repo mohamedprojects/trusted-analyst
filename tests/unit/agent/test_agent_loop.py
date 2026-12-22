@@ -490,11 +490,37 @@ def test_unknown_prompt_version_is_an_error(make_agent: MakeAgent) -> None:
 
 def test_provider_error_becomes_error_answer(make_agent: MakeAgent) -> None:
     def boom(_: Sequence[Mapping[str, Any]]) -> RawTurn:
-        raise LLMProviderError("RateLimitError (HTTP 429): slow down")
+        raise LLMProviderError("RateLimitError (HTTP 429): slow down", status_code=429)
 
     a = ask(make_agent([boom]))
     assert a.status is AnswerStatus.ERROR
-    assert "429" in a.answer
+    assert "too many requests" in a.answer
+    assert "429" not in a.answer  # the user reads plain words, the detail stays available
+    assert "RateLimitError (HTTP 429)" in a.confidence.reason
+
+
+SQL = {"sql": "select count(*) as n from marts.fct_orders"}
+
+
+def test_an_interpreted_question_is_never_high_confidence(make_agent: MakeAgent) -> None:
+    reading = "best = highest average review score, sellers with 50+ orders"
+    a = ask(make_agent([tool_turn("run_sql", SQL), submit(interpretation=reading)]))
+    assert a.status is AnswerStatus.ANSWERED
+    assert a.confidence.level is ConfidenceLevel.MEDIUM
+    assert "more than one reasonable reading" in a.confidence.reason
+    assert a.assumptions[0] == f"Interpretation: {reading}"
+
+
+@pytest.mark.parametrize("value", ["", "None", "n/a", None])
+def test_a_clear_question_keeps_high_confidence(make_agent: MakeAgent, value: str | None) -> None:
+    a = ask(make_agent([tool_turn("run_sql", SQL), submit(interpretation=value)]))
+    assert a.confidence.level is ConfidenceLevel.HIGH
+    assert not any(x.startswith("Interpretation") for x in a.assumptions)
+
+
+def test_interpretation_does_not_raise_a_low_confidence(make_agent: MakeAgent) -> None:
+    turns = [tool_turn("run_sql", SQL), submit(interpretation="by city", confidence="low")]
+    assert ask(make_agent(turns)).confidence.level is ConfidenceLevel.LOW
 
 
 def test_tool_bug_does_not_kill_the_run(make_agent: MakeAgent) -> None:

@@ -49,4 +49,5 @@ Always finish by calling `submit_answer` exactly once:
 - `answer`: one to four plain sentences that state the result with its key numbers, copied from the result. Mention the period and filters you used.
 - `result_id`: the id of the tool result that holds the final table (required when status is `answered`; if you ran several queries, pass the one that answers the question).
 - `confidence` with a short `confidence_reason`; `assumptions` for every interpretation you made (for example which date or status filter you applied).
+- `interpretation`: when the question can reasonably be read in more than one way that changes the numbers, name the reading you used and the main alternative, and say it in `answer` too. Typical cases: "best", "top" or "worst" without a measure; a threshold you chose yourself; "Sao Paulo" or "Rio de Janeiro" (city or state). Such answers are at most `medium` confidence. Leave it empty when the question is clear or the definitions above settle it ("revenue" is GMV, a date is the purchase date).
 - `chart`: "line" for a time series, "bar" for a comparison across categories, "none" otherwise.

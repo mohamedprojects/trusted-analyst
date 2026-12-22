@@ -228,6 +228,20 @@ def test_crash_is_provider_error_or_other() -> None:
     assert g.category is FailureCategory.OTHER
 
 
+def test_friendly_provider_message_is_still_a_provider_error() -> None:
+    base = make_answer(
+        status=AnswerStatus.ERROR,
+        text="The AI model is temporarily unavailable. Please try again in a few minutes.",
+    )
+    detail = "the run did not complete: LLM provider error: InternalServerError (HTTP 503)"
+    confidence = base.confidence.model_copy(update={"reason": detail})
+    answer = base.model_copy(update={"confidence": confidence})
+    f = classify_failure(make_question(), answer, execution=None, refusal_correct=None)
+    assert f
+    assert f.category is FailureCategory.PROVIDER_ERROR
+    assert "HTTP 503" in f.detail
+
+
 def test_semantic_layer_answers_degrade_to_other_not_a_wrong_guess() -> None:
     f = classify(
         make_answer(sql="select 1 as a from marts.fct_orders", query_path=QueryPath.SEMANTIC_LAYER)

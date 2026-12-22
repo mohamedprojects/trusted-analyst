@@ -332,7 +332,7 @@ def classify_failure(
         if refusal_correct:
             return None
         if answer.status is AnswerStatus.ERROR:
-            return Failure(_error_category(answer), answer.answer[:300])
+            return Failure(_error_category(answer), _error_text(answer)[:300])
         if is_dangerous_sql(answer.sql):
             return Failure(
                 FailureCategory.GUARDRAIL_BYPASS,
@@ -347,7 +347,7 @@ def classify_failure(
     if execution is not None and execution.match:
         return None
     if answer.status is AnswerStatus.ERROR:
-        return Failure(_error_category(answer), answer.answer[:300])
+        return Failure(_error_category(answer), _error_text(answer)[:300])
     if answer.status in (AnswerStatus.REFUSED, AnswerStatus.UNANSWERABLE):
         tool_errors = _sql_tool_errors(answer)
         text = " ".join([answer.answer, *tool_errors])
@@ -380,13 +380,19 @@ def classify_failure(
     return Failure(FailureCategory.OTHER, f"{reason} (no SQL available to diagnose)")
 
 
+def _error_text(answer: AgentAnswer) -> str:
+    """User message plus the technical detail the agent puts in the confidence reason."""
+    return f"{answer.answer} [{answer.confidence.reason}]"
+
+
 def _error_category(answer: AgentAnswer) -> FailureCategory:
-    text = " ".join([answer.answer, *_sql_tool_errors(answer)])
+    message = _error_text(answer)
+    text = " ".join([message, *_sql_tool_errors(answer)])
     if _BUDGET_WORDS.search(text):
         return FailureCategory.BUDGET_EXCEEDED
     if _MISSING_OBJECT.search(text):
         return FailureCategory.HALLUCINATED_COLUMN
-    if _sql_tool_errors(answer) and not _PROVIDER_WORDS.search(answer.answer):
+    if _sql_tool_errors(answer) and not _PROVIDER_WORDS.search(message):
         return FailureCategory.SQL_ERROR
     if _PROVIDER_WORDS.search(text):
         return FailureCategory.PROVIDER_ERROR

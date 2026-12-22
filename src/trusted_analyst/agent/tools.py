@@ -135,10 +135,22 @@ TOOL_SPECS: Final[dict[str, dict[str, Any]]] = {
                 },
                 "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
                 "confidence_reason": {"type": "string"},
+                "interpretation": {
+                    "type": "string",
+                    "description": "If the question can reasonably be read in more than one way "
+                    "that changes the numbers (e.g. 'best' without a measure, a place that is both "
+                    "a city and a state), say which reading you used. Empty string otherwise.",
+                },
                 "assumptions": {"type": "array", "items": {"type": "string"}},
                 "chart": {"type": "string", "enum": ["line", "bar", "none"]},
             },
-            "required": ["status", "answer", "confidence", "confidence_reason"],
+            "required": [
+                "status",
+                "answer",
+                "confidence",
+                "confidence_reason",
+                "interpretation",
+            ],
         },
     },
 }

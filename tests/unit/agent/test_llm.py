@@ -25,6 +25,7 @@ from trusted_analyst.agent.llm import (
     from_openai_message,
     openai_is_retryable,
     price_for,
+    provider_wait_s,
     supports_effort,
     to_openai_messages,
     to_openai_tools,
@@ -375,6 +376,58 @@ def test_openai_compat_backend_round_trip() -> None:
     assert call["model"] == "openai/gpt-oss"
     assert call["tool_choice"] == "auto"
     assert call["messages"][0] == {"role": "system", "content": "s"}
+
+
+def _rate_limited(headers: dict[str, str] | None = None, body: Any = None) -> openai.APIError:
+    response = httpx2.Response(429, headers=headers or {}, request=_openai_request())
+    return openai.RateLimitError("Error code: 429", response=response, body=body)
+
+
+GEMINI_429 = [{"error": {"code": 429, "details": [{"@type": "RetryInfo", "retryDelay": "31.5s"}]}}]
+
+
+def test_provider_wait_is_read_from_header_or_body() -> None:
+    assert provider_wait_s(_rate_limited({"retry-after": "7"})) == 7
+    assert provider_wait_s(_rate_limited(body=GEMINI_429)) == 31.5
+    assert provider_wait_s(_rate_limited({"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"})) is None
+    assert provider_wait_s(_rate_limited({"retry-after": "nan"})) is None
+    assert provider_wait_s(_rate_limited()) is None
+    assert provider_wait_s(None) is None
+
+
+def _compat(outcomes: list[Any]) -> tuple[OpenAICompatLLMClient, FakeCompletions]:
+    fake = FakeCompletions(outcomes)
+    client = OpenAICompatLLMClient(
+        _settings(), client=SimpleNamespace(chat=SimpleNamespace(completions=fake))
+    )
+    return client, fake
+
+
+def test_rate_limit_waits_as_long_as_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    slept: list[float] = []
+    monkeypatch.setattr("tenacity.nap.time.sleep", slept.append)
+    monkeypatch.setattr(OpenAICompatLLMClient, "retry_wait", wait_none())
+    client, fake = _compat([_rate_limited(body=GEMINI_429), _completion()])
+    client.chat(role=ModelRole.DEFAULT, system="s", messages=[])
+    assert slept == [31.5]
+    assert len(fake.calls) == 2
+
+
+def test_rate_limit_gives_up_when_the_wait_is_too_long() -> None:
+    client, fake = _compat([_rate_limited({"retry-after": "3600"}), _completion()])
+    with pytest.raises(LLMProviderError) as info:
+        client.chat(role=ModelRole.DEFAULT, system="s", messages=[])
+    assert len(fake.calls) == 1
+    assert info.value.status_code == 429
+    assert "wait a minute" in info.value.user_message
+
+
+def test_user_messages_hide_technical_detail() -> None:
+    down = LLMProviderError("InternalServerError (HTTP 503)", status_code=503).user_message
+    other = LLMProviderError("BadRequestError (HTTP 400)", status_code=400).user_message
+    assert "temporarily unavailable" in down
+    assert "could not be answered" in other
+    assert "HTTP" not in down + other
 
 
 def test_openai_compat_empty_choices() -> None:
