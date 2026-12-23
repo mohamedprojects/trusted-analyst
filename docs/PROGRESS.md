@@ -56,7 +56,7 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 - [x] docs for the built agent: README security section, architecture (real flow, budgets), ADR-0002 (agent loop, no framework), ADR-0004 (SQL guardrails defence in depth)
 - [ ] ADR for the semantic layer (next free number), ADR-0005, README results table filled from a real anthropic run
 - [x] demo checked in the browser on the fake backend (API + Streamlit, real agent and warehouse; injection refused)
-- [ ] LICENSE file (pyproject declares MIT; needs the owner name, brief still says `CHANGE ME`)
+- [x] LICENSE file: MIT, copyright `mohamedprojects`; README notes that the Olist data is CC BY-NC-SA 4.0
 - [ ] 2-minute demo script; deploy (default: Docker Compose on a small VM)
 
 ## M6 (optional): Snowflake benchmark

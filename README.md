@@ -196,3 +196,9 @@ Known limits are listed in the ADR. Prompt-injection resistance is tested by the
 Source of truth: [`docs/PROGRESS.md`](docs/PROGRESS.md). Scope: [`PROJECT_BRIEF.md`](PROJECT_BRIEF.md). Documentation: [`docs/architecture.md`](docs/architecture.md), [`docs/adr/`](docs/adr/README.md).
 
 Evaluation spend so far: $0 (no Anthropic API key yet).
+
+## License
+
+The code is released under the [MIT License](LICENSE).
+
+The data is not covered by it. The [Brazilian E-Commerce Public Dataset by Olist](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) is published on Kaggle by Olist under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): credit required, non-commercial use only, adaptations shared under the same licence. The dataset itself is not in this repository; the expected eval results and the screenshots are derived from it. The CSVs in `ingestion/sample/` are synthetic.
