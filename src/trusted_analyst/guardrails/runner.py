@@ -38,6 +38,13 @@ class GuardedSqlRunner:
     def row_limit(self) -> int:
         return self.guard.row_limit
 
+    def check_database(self) -> None:
+        """Raise `SqlExecutionError(unavailable=True)` when the executor knows the database is
+        out of reach. Executors without that check (test doubles) are taken as reachable."""
+        check = getattr(self.executor, "check_reachable", None)
+        if callable(check):
+            check()
+
     def run(self, sql: str, *, enable_guardrails: bool = True) -> SqlRun:
         """Raise `GuardrailViolation` (blocked, nothing ran), `GuardrailUnavailableError` (the
         guard could not decide in time, nothing ran) or `SqlExecutionError` (the DB failed)."""

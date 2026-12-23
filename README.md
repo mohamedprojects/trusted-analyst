@@ -176,6 +176,7 @@ Known limits are listed in the ADR. Prompt-injection resistance is tested by the
 - One dataset (Olist, 2016-09 to 2018-10, BRL). Questions about profit, ad spend or later dates are out of scope by design.
 - The golden set is authored by the project, with one reference SQL per question; ambiguous questions accept listed alternatives only.
 - Faithfulness judging needs the real LLM backend and has not run.
+- Follow-up questions see only the last three exchanges of the chat.
 - The `fake` demo backend answers only a recorded set of questions.
 
 ## Roadmap

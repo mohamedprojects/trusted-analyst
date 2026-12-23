@@ -130,13 +130,14 @@ def render_history() -> None:
 
 
 def handle_question(question: str, overrides: dict[str, Any]) -> None:
+    history = ta_format.conversation_history(st.session_state["messages"])
     st.session_state["messages"].append({"role": "user", "content": question})
     with st.chat_message("user"):
         st.markdown(ta_format.safe_text(question))
     with st.chat_message("assistant"):
         try:
             with st.spinner("Analysing the data..."):
-                answer = ta_client.ask(question, overrides)
+                answer = ta_client.ask(question, overrides, history=history)
         except ta_client.ApiError as exc:
             st.error(ta_format.safe_text(str(exc)))
             st.session_state["messages"].append({"role": "assistant", "error": str(exc)})

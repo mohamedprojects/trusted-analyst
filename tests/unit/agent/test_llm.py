@@ -27,6 +27,7 @@ from trusted_analyst.agent.llm import (
     price_for,
     provider_wait_s,
     supports_effort,
+    time_limit,
     to_openai_messages,
     to_openai_tools,
 )
@@ -437,6 +438,46 @@ def test_openai_compat_empty_choices() -> None:
     )
     with pytest.raises(LLMProviderError, match="no choices"):
         client.chat(role=ModelRole.DEFAULT, system="s", messages=[])
+
+
+# --------------------------------------------------------------------------- time limit
+
+
+def _chat(client: OpenAICompatLLMClient) -> Any:
+    return client.chat(role=ModelRole.DEFAULT, system="s", messages=[])
+
+
+def test_retries_stop_when_the_question_has_no_time_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("trusted_analyst.agent.llm.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("time.sleep", lambda s: now.__setitem__(0, now[0] + s))
+    client, fake = _compat([_rate_limited({"retry-after": "45"}) for _ in range(4)])
+    with time_limit(90), pytest.raises(LLMProviderError) as info:
+        _chat(client)
+    assert now[0] - 1000 <= 90  # four attempts would have waited 135 s
+    assert len(fake.calls) == 2
+    assert "too many requests" in info.value.user_message
+
+
+def test_each_request_timeout_fits_in_the_time_left() -> None:
+    client, fake = _compat([_completion(), _completion()])
+    with time_limit(20):
+        _chat(client)
+    _chat(client)
+    assert 0 < fake.calls[0]["timeout"] <= 20
+    assert "timeout" not in fake.calls[1]  # no limit outside a question
+
+
+def test_provider_timeout_is_explained() -> None:
+    client, _ = _compat([openai.APITimeoutError(request=_openai_request()) for _ in range(9)])
+    with time_limit(6), pytest.raises(LLMProviderError) as info:
+        _chat(client)
+    assert "took too long" in info.value.user_message
+
+
+def test_question_budget_stays_below_the_api_timeout() -> None:
+    assert _settings().question_time_budget_s == 90
+    assert _settings(api_request_timeout_s=40).question_time_budget_s == 30
 
 
 # ----------------------------------------------------------------------------- factory

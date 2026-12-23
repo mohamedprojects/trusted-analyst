@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 from typing import Any
@@ -192,6 +193,27 @@ def build_vega_spec(answer: AgentAnswer) -> dict[str, Any] | None:
         **spec.get("config", {}),
     }
     return spec
+
+
+MAX_HISTORY_TURNS = 3
+MAX_HISTORY_ANSWER_CHARS = 600
+MAX_HISTORY_BYTES = 7_000  # with a 2,000-character question this stays under the API's body cap
+
+
+def conversation_history(messages: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """The last few exchanges, oldest first, so the agent can understand a follow-up.
+
+    Refused questions and errors are left out: they add nothing a follow-up can refer to.
+    """
+    usable = (AnswerStatus.ANSWERED, AnswerStatus.UNANSWERABLE)
+    answers = [m["answer"] for m in messages if "answer" in m and m["answer"].status in usable]
+    turns = [
+        {"question": a.question, "answer": a.answer[:MAX_HISTORY_ANSWER_CHARS]}
+        for a in answers[-MAX_HISTORY_TURNS:]
+    ]
+    while turns and len(json.dumps(turns, ensure_ascii=False).encode()) > MAX_HISTORY_BYTES:
+        turns.pop(0)
+    return turns
 
 
 def request_overrides(prompt_version: str) -> dict[str, Any]:

@@ -319,10 +319,12 @@ class _TimeoutPool:
 
 
 def _executor() -> PostgresExecutor:
-    return PostgresExecutor(
+    ex = PostgresExecutor(
         Settings(llm_provider=LLMProvider.FAKE, _env_file=None),  # type: ignore[call-arg]
         pool_timeout_s=0.5,
     )
+    ex._connected = True  # skip the direct connection attempt: these tests have no database
+    return ex
 
 
 def test_pool_wait_with_connections_in_use_is_busy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -345,7 +347,21 @@ def test_pool_wait_with_no_connection_at_all_is_unavailable(
     with pytest.raises(SqlExecutionError) as info:
         ex.execute("select 1", row_limit=1)
     assert not info.value.busy
+    assert info.value.unavailable
     assert info.value.message.startswith("database unavailable")
+    assert not ex._connected  # the next query tries a direct connection first
+
+
+def test_a_dead_database_fails_without_waiting_for_the_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ex = _executor()
+    ex._connected = False
+    monkeypatch.setattr(ex_mod, "_reachable", lambda _conninfo: False)
+    monkeypatch.setattr(ex, "_get_pool", lambda: pytest.fail("the pool must not be used"))
+    with pytest.raises(SqlExecutionError) as info:
+        ex.execute("select 1", row_limit=1)
+    assert info.value.unavailable
 
 
 def test_deadline_starts_after_the_connection_is_handed_out(

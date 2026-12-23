@@ -1,6 +1,10 @@
 """TrustedAnalyst guardrails: sqlglot AST checks and the read-only `analyst_ro` executor."""
 
-from trusted_analyst.guardrails.executor import PostgresExecutor, SqlExecutionError
+from trusted_analyst.guardrails.executor import (
+    PostgresExecutor,
+    SqlExecutionError,
+    database_reachable,
+)
 from trusted_analyst.guardrails.runner import GuardedSqlRunner, SqlRun
 from trusted_analyst.guardrails.safe_sqlglot import (
     SqlglotTimeoutError,
@@ -30,6 +34,7 @@ __all__ = [
     "SqlRun",
     "SqlglotTimeoutError",
     "SqlglotWorkerError",
+    "database_reachable",
     "is_allowed_function",
     "is_denied_function",
     "is_pii_identifier",

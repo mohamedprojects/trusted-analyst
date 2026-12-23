@@ -41,7 +41,14 @@ from pydantic import ValidationError
 
 from trusted_analyst.agent.chart import chart_spec
 from trusted_analyst.agent.classify import classify_question, wrap_question
-from trusted_analyst.agent.llm import LLMProviderError, ToolLLMClient, build_llm_client
+from trusted_analyst.agent.llm import (
+    MIN_CALL_S,
+    LLMProviderError,
+    ToolLLMClient,
+    build_llm_client,
+    time_left_s,
+    time_limit,
+)
 from trusted_analyst.agent.prompts import PromptSet, PromptVersionError, load_prompts
 from trusted_analyst.agent.sanity import sanity_warnings
 from trusted_analyst.agent.schema_search import SchemaIndex
@@ -53,6 +60,7 @@ from trusted_analyst.contracts import (
     AskRequest,
     Confidence,
     ConfidenceLevel,
+    ConversationTurn,
     LLMProvider,
     LLMUsage,
     MetricQuery,
@@ -134,6 +142,7 @@ class _Run:
     tracer: Tracer
     client: ToolLLMClient
     usage: LLMUsage
+    history: tuple[ConversationTurn, ...] = ()
     question_class: QuestionClass = QuestionClass.IN_SCOPE
     tool_calls: list[ToolCall] = field(default_factory=list)
     results: dict[str, StoredResult] = field(default_factory=dict)
@@ -143,6 +152,7 @@ class _Run:
     guard_unavailable: int = 0
     consecutive_failures: int = 0
     semantic_failed: bool = False
+    database_error: str = ""  # set when the warehouse cannot be reached: the run ends
     notes: list[str] = field(default_factory=list)
     started: float = field(default_factory=time.perf_counter)
     trace_id: str | None = None
@@ -302,7 +312,14 @@ class TrustedAnalystAgent:
         with tracer.span(
             "agent.ask",
             kind=SpanKind.AGENT,
-            input={"question": request.question},
+            input={
+                "question": request.question,
+                **(
+                    {"history": [t.model_dump() for t in request.history]}
+                    if request.history
+                    else {}
+                ),
+            },
             metadata={
                 "provider": provider.value,
                 "model": model,
@@ -333,6 +350,7 @@ class TrustedAnalystAgent:
                 tracer=tracer,
                 client=client,
                 usage=LLMUsage(provider=provider, model=model),
+                history=request.history,
                 trace_id=root.trace_id,
             )
             if rc.use_semantic_layer and not semantic_ok:
@@ -340,7 +358,8 @@ class TrustedAnalystAgent:
             if provider is LLMProvider.FAKE:
                 run.notes.append("Offline fake LLM backend: scripted responses, not a real model.")
             try:
-                answer = self._run(run)
+                with time_limit(self.settings.question_time_budget_s):
+                    answer = self._run(run)
             except LLMProviderError as exc:
                 answer = self._error_answer_for(
                     run, exc.user_message, detail=f"LLM provider error: {exc}"
@@ -371,7 +390,11 @@ class TrustedAnalystAgent:
 
     def _run(self, run: _Run) -> AgentAnswer:
         cls = classify_question(
-            run.client, run.question, system=run.prompts.classify, tracer=run.tracer
+            run.client,
+            run.question,
+            system=run.prompts.classify,
+            history=run.history,
+            tracer=run.tracer,
         )
         run.add_usage(cls.usage)
         run.question_class = cls.label
@@ -395,14 +418,45 @@ class TrustedAnalystAgent:
                 level=ConfidenceLevel.HIGH,
                 reason=f"classified out of scope: {cls.reason}",
             )
+        if cls.incomplete and not run.history:
+            return self._answer(
+                run,
+                AnswerStatus.UNANSWERABLE,
+                "This looks like a follow-up, but I have no earlier question to connect it to. "
+                "Please ask it in full, for example: What was GMV in 2017?",
+                level=ConfidenceLevel.HIGH,
+                reason="the question does not say what to measure",
+            )
+        try:  # before spending model calls on a question that no query can answer
+            self.runner.check_database()
+        except SqlExecutionError as exc:
+            return self._database_down(run, exc.message)
         return self._loop(run)
+
+    def _database_down(self, run: _Run, detail: str) -> AgentAnswer:
+        return self._error_answer_for(
+            run,
+            "The data warehouse cannot be reached right now, so nothing was calculated. "
+            "Please try again in a few minutes.",
+            detail=detail,
+        )
 
     def _loop(self, run: _Run) -> AgentAnswer:
         s = self.settings
-        messages: list[dict[str, Any]] = [{"role": "user", "content": wrap_question(run.question)}]
+        messages: list[dict[str, Any]] = [
+            {"role": "user", "content": wrap_question(run.question, run.history)}
+        ]
         nudged = False
         max_turns = s.agent_max_tool_calls + 4
         for _turn in range(max_turns):
+            time_left = time_left_s()
+            if time_left is not None and time_left < MIN_CALL_S:
+                return self._error_answer_for(
+                    run,
+                    "This question took too long, so I stopped before finishing. Please try "
+                    "again, or ask something more specific.",
+                    detail=f"time budget of {s.question_time_budget_s:g} s used up",
+                )
             # Recomputed every turn: a mid-question semantic-layer failure switches to raw SQL.
             system = run.prompts.system(
                 use_semantic_layer=run.semantic_tools,
@@ -477,6 +531,8 @@ class TrustedAnalystAgent:
             blocks: list[dict[str, Any]] = []
             for block in tool_uses:
                 outcome = self._execute(run, block, exposed)
+                if run.database_error:  # no query can work: do not spend model calls on it
+                    return self._database_down(run, run.database_error)
                 blocks.append(
                     {
                         "type": "tool_result",
@@ -766,6 +822,17 @@ class TrustedAnalystAgent:
                     run, tool, tool_input, "; ".join(exc.violations), blocked=True, attempt=attempt
                 )
             except SqlExecutionError as exc:
+                if exc.unavailable:
+                    run.database_error = exc.message
+                    span.update(error=exc.message, metadata={"database_unavailable": True})
+                    call = ToolCall(
+                        name=tool,
+                        input=tool_input,
+                        output_summary="database unavailable",
+                        error=exc.message,
+                        attempt=attempt,
+                    )
+                    return _ToolOutcome(exc.message, is_error=True), call
                 if exc.busy:  # no pooled connection in time: nothing ran, not the query's fault
                     span.update(error=exc.message, metadata={"database_busy": True})
                     return self._guard_unavailable(run, tool, tool_input, exc.message, attempt)

@@ -14,6 +14,8 @@ Policy notes
 * Concurrency: a `threading.BoundedSemaphore` is held INSIDE the worker thread, so a slot frees
   only when `agent.ask` returns, even if the request already timed out (those calls are logged
   and counted as abandoned, with their cost).
+* Health: `/health` stays HTTP 200 while the process serves requests; a database outage is reported
+  as `status: degraded`, so an orchestrator does not restart an API that is not the problem.
 * Tracing: the agent owns its trace; the API passes `answer.trace_id` through untouched.
 """
 
@@ -33,7 +35,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
-from trusted_analyst.api.deps import get_agent
+from trusted_analyst.api.deps import get_agent, get_database_check
 from trusted_analyst.api.limits import BodySizeLimitMiddleware
 from trusted_analyst.api.logging import configure_logging, log_event
 from trusted_analyst.api.metrics import CONTENT_TYPE, ApiMetrics
@@ -57,6 +59,8 @@ except PackageNotFoundError:  # pragma: no cover - running from a bare checkout
 
 REQUEST_ID_HEADER = "X-Request-ID"
 MAX_CONCURRENT_ASKS = 8
+HEALTH_DB_TIMEOUT_S = 2.5  # below the 3 s the compose healthcheck allows
+HEALTH_DB_CACHE_S = 5.0  # /health is public: do not let it open a connection per request
 _VALID_REQUEST_ID = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
 _KNOWN_METHODS = {"GET", "POST", "HEAD", "OPTIONS"}
 
@@ -179,10 +183,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 headers={"Retry-After": str(max(int(retry_after) + 1, 1))},
             )
 
+    db_state: dict[str, Any] = {"at": None, "value": ""}
+    db_lock = anyio.Lock()
+
+    async def database_state(check: Callable[[], bool]) -> str:
+        async with db_lock:  # concurrent health calls share one connection attempt
+            if db_state["at"] is None or time.monotonic() - db_state["at"] > HEALTH_DB_CACHE_S:
+                reachable = False
+                with anyio.move_on_after(HEALTH_DB_TIMEOUT_S):
+                    reachable = await anyio.to_thread.run_sync(check, abandon_on_cancel=True)
+                db_state.update(at=time.monotonic(), value="ok" if reachable else "unavailable")
+            return str(db_state["value"])
+
     @app.get("/health")
-    async def health() -> dict[str, Any]:
+    async def health(
+        check: Annotated[Any, Depends(get_database_check)],
+    ) -> dict[str, Any]:
+        database = "not_used" if check is None else await database_state(check)
         return {
-            "status": "ok",
+            "status": "degraded" if database == "unavailable" else "ok",
+            "database": database,
             "version": _pkg_version,
             "contracts_version": CONTRACTS_VERSION,
             "provider": cfg.llm_provider.value,

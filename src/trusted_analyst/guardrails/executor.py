@@ -124,8 +124,16 @@ select
 class SqlExecutionError(Exception):
     """The database rejected or failed the query. `message` is safe to show the LLM."""
 
-    def __init__(self, message: str, *, timed_out: bool = False, busy: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        timed_out: bool = False,
+        busy: bool = False,
+        unavailable: bool = False,
+    ) -> None:
         self.message = message
+        self.unavailable = unavailable  # the database cannot be reached: no query will work
         self.timed_out = timed_out
         self.busy = busy  # no pooled connection in time: nothing ran, retrying may work
         super().__init__(message)
@@ -297,6 +305,39 @@ def _without_declare(lines: list[str]) -> list[str]:
     return out
 
 
+def _conninfo(settings: Settings, *, connect_timeout_s: int) -> str:
+    return psycopg.conninfo.make_conninfo(
+        host=settings.postgres_host,
+        port=settings.postgres_port,
+        dbname=settings.postgres_db,
+        user=settings.analyst_ro_user,
+        password=settings.analyst_ro_password.get_secret_value(),
+        connect_timeout=connect_timeout_s,
+        application_name="trusted_analyst_agent",
+    )
+
+
+def _reachable(conninfo: str) -> bool:
+    try:
+        psycopg.connect(conninfo).close()
+    except psycopg.Error:
+        return False
+    return True
+
+
+def database_reachable(settings: Settings) -> bool:
+    """Whether the read-only role can connect right now (health checks). Runs no query."""
+    return _reachable(_conninfo(settings, connect_timeout_s=2))
+
+
+def _connection_lost(exc: psycopg.Error) -> bool:
+    """The server went away (no SQLSTATE, class 08) or is shutting down / starting (57P0x)."""
+    state = exc.sqlstate
+    return isinstance(exc, psycopg.OperationalError) and (
+        state is None or state.startswith(("08", "57P0"))
+    )
+
+
 class PostgresExecutor:
     """Thread-safe executor. The pool opens lazily on the first query."""
 
@@ -312,15 +353,8 @@ class PostgresExecutor:
         self._expected_role = expected_role or settings.analyst_ro_user
         self._pool_timeout_s = pool_timeout_s
         self._role_problem: str | None = None
-        self._conninfo = psycopg.conninfo.make_conninfo(
-            host=settings.postgres_host,
-            port=settings.postgres_port,
-            dbname=settings.postgres_db,
-            user=settings.analyst_ro_user,
-            password=settings.analyst_ro_password.get_secret_value(),
-            connect_timeout=5,
-            application_name="trusted_analyst_agent",
-        )
+        self._conninfo = _conninfo(settings, connect_timeout_s=5)
+        self._connected = False  # False until a query got a connection, and after an outage
         self._max_connections = max_connections
         self._pool: ConnectionPool[psycopg.Connection[tuple[Any, ...]]] | None = None
         self._lock = threading.Lock()
@@ -342,6 +376,8 @@ class PostgresExecutor:
                     kwargs={"autocommit": True, "prepare_threshold": None},
                     configure=self._configure,
                     reset=_reset_session,
+                    # Replace connections that died in the pool (database restart) before use.
+                    check=ConnectionPool.check_connection,
                     open=False,
                     timeout=self._pool_timeout_s,
                     name="analyst_ro",
@@ -360,10 +396,19 @@ class PostgresExecutor:
             raise
         self._role_problem = None
 
+    def check_reachable(self) -> None:
+        """Raise `SqlExecutionError(unavailable=True)` if the database cannot be reached. Free
+        once a query has worked, until a connection is lost again."""
+        if not self._connected and not _reachable(self._conninfo):
+            raise self._unavailable_error()
+
     def execute(self, sql: str, *, row_limit: int) -> QueryResult:
         start = time.perf_counter()
+        # The pool keeps retrying a dead database until its timeout; one direct attempt fails fast.
+        self.check_reachable()
         try:
             with self._get_pool().connection() as conn:
+                self._connected = True
                 deadline = time.monotonic() + self._timeout_s  # pool wait is not query time
                 with self._lock:
                     self._in_use += 1
@@ -386,9 +431,8 @@ class PostgresExecutor:
                     f"database connection refused by the read-only role check: {self._role_problem}"
                 ) from exc
             if not self._has_live_connections():
-                raise SqlExecutionError(
-                    "database unavailable: cannot connect to the warehouse; nothing ran"
-                ) from exc
+                self._connected = False
+                raise self._unavailable_error() from exc
             raise SqlExecutionError(
                 f"database busy: no free connection within {self._pool_timeout_s:g}s; nothing "
                 "ran, try again",
@@ -397,9 +441,16 @@ class PostgresExecutor:
         except pg_errors.QueryCanceled as exc:
             raise self._timeout_error() from exc
         except psycopg.Error as exc:
+            if _connection_lost(exc):
+                self._connected = False
+                raise SqlExecutionError(
+                    "database unavailable: the connection was lost", unavailable=True
+                ) from exc
             raise SqlExecutionError(format_db_error(exc)) from exc
         except Exception as exc:  # connection refused, ...
-            raise SqlExecutionError(f"database unavailable: {type(exc).__name__}") from exc
+            raise SqlExecutionError(
+                f"database unavailable: {type(exc).__name__}", unavailable=True
+            ) from exc
         return QueryResult(
             columns=columns,
             rows=rows,
@@ -413,6 +464,12 @@ class PostgresExecutor:
         and still none was handed out (the database is down or refuses us)."""
         with self._lock:
             return self._in_use > 0
+
+    @staticmethod
+    def _unavailable_error() -> SqlExecutionError:
+        return SqlExecutionError(
+            "database unavailable: cannot connect to the warehouse; nothing ran", unavailable=True
+        )
 
     def _timeout_error(self) -> SqlExecutionError:
         return SqlExecutionError(

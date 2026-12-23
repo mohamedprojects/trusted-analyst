@@ -2,8 +2,8 @@
 
 Default target (`CHANGE ME` in the brief). One VM runs the whole stack: Postgres, Langfuse
 (plus its ClickHouse, Redis, MinIO and Postgres), the API and the UI. Sizing: 4 vCPU / 8 GB RAM /
-40 GB disk (ClickHouse is the hungry one). A `make deploy` shortcut arrives in Phase 3; until then
-these steps are the procedure.
+40 GB disk (ClickHouse is the hungry one). These steps are the whole
+procedure.
 
 ## 1. Prepare the VM (once)
 
@@ -22,7 +22,8 @@ to `127.0.0.1:8501`) with TLS and basic auth or SSO, and reach Langfuse through 
 same kind of proxy. The api and ui containers receive an explicit list of variables, not your whole
 `.env`; admin database credentials stay out of them.
 
-The nightly eval is opt-in: set the repo variable `NIGHTLY_EVAL=true` to enable the schedule.
+The nightly eval is opt-in: set the repo variable `NIGHTLY_EVAL=true` to enable the schedule. It needs
+the secrets `ANTHROPIC_API_KEY`, `KAGGLE_USERNAME` and `KAGGLE_KEY`, and skips itself without them.
 
 ## 2. Configure secrets (never commit them)
 
@@ -58,7 +59,7 @@ Langfuse first-run takes 1 to 2 minutes (database and ClickHouse migrations). He
 
 ```bash
 curl -fsS http://localhost:3000/api/public/health   # {"status":"OK",...}
-curl -fsS http://localhost:8000/health
+curl -fsS http://localhost:8000/health               # "database":"ok"; "degraded" = API up, warehouse down
 ```
 
 ## 4. Load the data (once, and after dbt changes)

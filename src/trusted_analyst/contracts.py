@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
 
-CONTRACTS_VERSION = "0.3.1"
+CONTRACTS_VERSION = "0.4.0"
 
 
 class _Model(BaseModel):
@@ -438,8 +438,17 @@ class AgentRunConfig(_Model):
     enable_guardrails: bool = True  # experiment 4 (only ever disabled inside evals)
 
 
+class ConversationTurn(_Model):
+    """An earlier question and its answer. Sent by the client, so it is untrusted text."""
+
+    question: str = Field(min_length=1, max_length=2_000)
+    answer: str = Field(max_length=2_000)
+
+
 class AskRequest(_Model):
     question: str = Field(min_length=1, max_length=2_000)
+    # Oldest first. Only used to understand a follow-up ("and in 2017?"), never as a data source.
+    history: tuple[ConversationTurn, ...] = Field(default=(), max_length=5)
     config: AgentRunConfig = AgentRunConfig()
     session_id: str | None = Field(default=None, max_length=128)
 

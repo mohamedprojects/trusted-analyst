@@ -16,7 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from trusted_analyst.api import main as main_mod
-from trusted_analyst.api.deps import get_agent
+from trusted_analyst.api.deps import get_agent, get_database_check
 from trusted_analyst.api.logging import LOGGER_NAME, JsonFormatter
 from trusted_analyst.api.main import create_app as _create_app
 from trusted_analyst.api.main import enforce_run_config
@@ -39,6 +39,7 @@ from trusted_analyst.contracts import (
 def create_app(settings: Settings) -> Any:
     app = _create_app(settings)
     app.dependency_overrides[get_agent] = StubAgent
+    app.dependency_overrides[get_database_check] = lambda: None
     return app
 
 
@@ -562,3 +563,47 @@ def test_get_agent_is_the_real_agent_unless_the_stub_is_requested(
         assert len(built) == 1
     finally:
         deps.get_agent.cache_clear()
+
+
+def _health_with(check: Any) -> Any:
+    app = create_app(make_settings())
+    app.dependency_overrides[get_database_check] = lambda: check
+    return TestClient(app)
+
+
+def test_health_reports_the_database_and_caches_the_check() -> None:
+    calls: list[int] = []
+
+    def up() -> bool:
+        calls.append(1)
+        return True
+
+    client = _health_with(up)
+    for _ in range(3):
+        data = client.get("/health").json()
+        assert (data["status"], data["database"]) == ("ok", "ok")
+    assert len(calls) == 1
+
+
+def test_health_is_degraded_but_200_when_the_database_is_down() -> None:
+    resp = _health_with(lambda: False).get("/health")
+    assert resp.status_code == 200
+    assert (resp.json()["status"], resp.json()["database"]) == ("degraded", "unavailable")
+
+
+def test_health_does_not_hang_on_a_silent_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(main_mod, "HEALTH_DB_TIMEOUT_S", 0.1)
+    release = threading.Event()
+    data = _health_with(lambda: release.wait(2)).get("/health").json()
+    release.set()
+    assert data["database"] == "unavailable"
+
+
+def test_history_reaches_the_agent_and_is_bounded() -> None:
+    rec = Recorder()
+    client = recorded_client(rec)
+    turn = {"question": "GMV in 2018?", "answer": "7.3M"}
+    ask(client, "And in 2017?", history=[turn])
+    assert rec.requests[0].history[0].question == "GMV in 2018?"
+    too_many = client.post("/ask", json={"question": "q", "history": [turn] * 6})
+    assert too_many.status_code == 422

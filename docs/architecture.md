@@ -1,6 +1,6 @@
 # Architecture
 
-Status legend: **built** means code exists in this repo and is tested; **planned** means it is specified in [`PROJECT_BRIEF.md`](../PROJECT_BRIEF.md) but not written. Every component below is now built; what is missing is a real-model eval run. Progress is tracked in [`PROGRESS.md`](PROGRESS.md).
+Status legend: **built** means code exists in this repo and is tested; **planned** means it is specified in [`PROJECT_BRIEF.md`](../PROJECT_BRIEF.md) but not written. Every component below is now built; what is missing is an eval run on Claude. Progress is tracked in [`PROGRESS.md`](PROGRESS.md).
 
 ## Components
 
@@ -16,8 +16,8 @@ Status legend: **built** means code exists in this repo and is tested; **planned
 | API | FastAPI `/ask`, `/health`, `/metrics`; rate limit, body cap, timeout (504), concurrency cap (503) | [`src/trusted_analyst/api/`](../src/trusted_analyst/api/main.py) | built; serves the real agent, or the stub when `API_USE_STUB_AGENT=true` ([`deps.py`](../src/trusted_analyst/api/deps.py)) |
 | UI | Streamlit chat with SQL, table, chart, confidence badge, trace link | [`ui/`](../ui/app.py) | built, talks to the API |
 | Tracing | `Tracer` protocol, Langfuse implementation, no-op fallback | [`src/trusted_analyst/observability/`](../src/trusted_analyst/observability/langfuse_tracer.py) | built; the agent calls it once per question |
-| Eval harness | Golden set, fixtures, scorers, judge, runner, reports, README table, regression gate | [`evals/`](../evals/golden/README.md) | built; no real-model run yet |
-| CI | ruff, mypy, pytest with coverage, dbt build, MetricFlow validation, fixture freshness, gated eval smoke | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | built |
+| Eval harness | Golden set, fixtures, scorers, judge, runner, reports, README table, regression gate | [`evals/`](../evals/golden/README.md) | built; no Claude run yet |
+| CI | ruff, mypy, pytest with coverage, dbt build, MetricFlow validation, database tests on the sample, fixture freshness, gated eval smoke | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | built |
 
 ## System diagram
 
@@ -102,9 +102,14 @@ Settings in [`config.py`](../src/trusted_analyst/config.py) and `.env.example`; 
 |---|---|---|
 | Tool calls | `AGENT_MAX_TOOL_CALLS` = 12 | Hard cap on tool executions per question |
 | Tokens | `AGENT_MAX_TOKENS_PER_QUESTION` = 60,000 | Input, output and cache tokens, classification included |
+| Time | `AGENT_TIME_BUDGET_S` = 90 | Wall clock, model retries and waits included; never above 75% of `API_REQUEST_TIMEOUT_S`, so a slow question ends in a readable error, not a 504 |
 | DB-error repair retries | `AGENT_SQL_REPAIR_RETRIES` = 2 | The database error text goes back to the model so it can repair the query. `1 + retries` failures allowed; 1 when retries are off (Experiment 3). Unknown-column guard rejections also count here |
 | Guardrail blocks | `MAX_GUARDRAIL_BLOCKS` = 2 (1 with retries off) | Separate counter, so a blocked attempt never eats the repair budget. When either counter is exhausted, no more SQL is executed for that question |
 | Infrastructure errors | `MAX_GUARD_UNAVAILABLE` = 2 | The guard timed out or the DB pool was busy. Not a block and not a repair: consumes neither budget, and allows one retry |
+
+If the warehouse cannot be reached, the run ends at once with status `error`; `/health` then reports `"database": "unavailable"`.
+
+Follow-up questions: the UI sends the last three exchanges as `AskRequest.history`. The agent uses them only to understand the new question; numbers always come from a new query.
 
 If the semantic layer fails mid-question (`SemanticLayerUnavailable`), the run switches to the raw-SQL tools and the answer says so.
 

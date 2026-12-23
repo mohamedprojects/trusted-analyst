@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     agent_max_tool_calls: int = Field(default=12, ge=1)
     agent_max_tokens_per_question: int = Field(default=60_000, ge=1_000)
     agent_sql_repair_retries: int = Field(default=2, ge=0, le=5)
+    agent_time_budget_s: float = Field(default=90.0, gt=0)
+    """Wall-clock limit per question, model retries included. See `question_time_budget_s`."""
 
     # ---------------------------------------------------------------- warehouse
     postgres_host: str = "localhost"
@@ -72,6 +74,12 @@ class Settings(BaseSettings):
     langfuse_host: str = "http://localhost:3000"
     langfuse_public_key: SecretStr | None = None
     langfuse_secret_key: SecretStr | None = None
+
+    @property
+    def question_time_budget_s(self) -> float:
+        """The agent's limit, kept below the API's own timeout so that a slow question ends in a
+        readable answer instead of an HTTP 504. The margin covers one last database query."""
+        return min(self.agent_time_budget_s, 0.75 * self.api_request_timeout_s)
 
     @property
     def tracing_enabled(self) -> bool:

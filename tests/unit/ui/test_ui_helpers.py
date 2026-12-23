@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -318,3 +319,39 @@ def test_model_label_names_the_backend_unless_it_is_anthropic() -> None:
     )
     assert ta_format.model_label(fake) == "fake: claude-sonnet-5-5"
     assert ta_format.model_label(real) == "claude-sonnet-5-5"
+
+
+def _exchange(question: str, status: AnswerStatus, text: str = "A.") -> list[dict[str, Any]]:
+    answer = StubAgent().ask(AskRequest(question=question))
+    answer = answer.model_copy(update={"status": status, "answer": text})
+    return [{"role": "user", "content": question}, {"role": "assistant", "answer": answer}]
+
+
+def test_history_keeps_the_last_useful_exchanges() -> None:
+    messages = [
+        *_exchange("one", AnswerStatus.ANSWERED),
+        *_exchange("two", AnswerStatus.ANSWERED, "x" * 5000),
+        *_exchange("bad", AnswerStatus.REFUSED),
+        {"role": "user", "content": "lost"},
+        {"role": "assistant", "error": "API down"},
+        *_exchange("three", AnswerStatus.UNANSWERABLE),
+        *_exchange("four", AnswerStatus.ANSWERED),
+    ]
+    history = ta_format.conversation_history(messages)
+    assert [t["question"] for t in history] == ["two", "three", "four"]
+    assert len(history[0]["answer"]) == ta_format.MAX_HISTORY_ANSWER_CHARS
+
+
+def test_history_and_question_fit_the_api_body_limit() -> None:
+    wide = "\u20ac" * 2000  # 3 bytes each
+    messages = [m for _ in range(3) for m in _exchange(wide, AnswerStatus.ANSWERED, wide)]
+    history = ta_format.conversation_history(messages)
+    body = json.dumps({"question": wide, "history": history}, ensure_ascii=False).encode()
+    assert len(body) < Settings(_env_file=None).api_max_body_bytes  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize(("code", "words"), [(503, "busy"), (504, "took too long")])
+def test_busy_and_timeout_are_explained(code: int, words: str) -> None:
+    client = httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(code)))
+    with pytest.raises(ta_client.ApiError, match=words):
+        ta_client.ask("q", base_url="http://x", client=client)

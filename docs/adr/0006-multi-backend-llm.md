@@ -28,7 +28,7 @@ Model IDs are configuration and appear nowhere else in code. The usage record ca
 - Negative: behaviour differs across models. Prompts tuned on a free model may transfer poorly to Claude, so `openai_compat` results say nothing about final quality, and the docs must not quote them.
 - Negative: tool-use formats differ between the Anthropic and OpenAI-style APIs, so `llm.py` needs an adapter layer that must be kept equivalent. The `fake` backend replays one provider's recorded shape; its fixtures need re-recording when prompts change.
 - Negative: no real-model (`anthropic`) run exists yet, so nothing is publishable (`PROGRESS.md` M2).
-- Open: price table for cost accounting is not written. TODO.
+- Costs come from a price table in [`agent/llm.py`](../../src/trusted_analyst/agent/llm.py) (checked against the pricing page on 2026-12-20). A model that is not in it is recorded as costing 0, with a warning.
 
 ## Alternatives considered
 

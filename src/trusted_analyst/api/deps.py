@@ -8,7 +8,19 @@ from typing import TYPE_CHECKING
 from trusted_analyst.config import get_settings
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from trusted_analyst.contracts import Agent
+
+
+def get_database_check() -> Callable[[], bool] | None:
+    """What `/health` calls to see whether the warehouse answers; None with the stub agent."""
+    settings = get_settings()
+    if settings.api_use_stub_agent:
+        return None
+    from trusted_analyst.guardrails import database_reachable
+
+    return lambda: database_reachable(settings)
 
 
 @lru_cache(maxsize=1)

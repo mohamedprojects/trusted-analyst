@@ -48,6 +48,7 @@ def fetch_health(
 def ask(
     question: str,
     config: dict[str, Any] | None = None,
+    history: list[dict[str, str]] | None = None,
     *,
     base_url: str | None = None,
     client: httpx.Client | None = None,
@@ -57,6 +58,8 @@ def ask(
     payload: dict[str, Any] = {"question": question}
     if config:
         payload["config"] = config
+    if history:
+        payload["history"] = history
     owns = client is None
     http = client or httpx.Client(timeout=timeout or request_timeout())
     try:
@@ -77,6 +80,10 @@ def ask(
         raise ApiError(f"Too many questions in a short time. Try again in {wait} seconds.")
     if resp.status_code == 422:
         raise ApiError("The question was rejected as invalid (1 to 2000 characters).")
+    if resp.status_code == 503:
+        raise ApiError("The service is busy right now. Please try again in a moment.")
+    if resp.status_code == 504:
+        raise ApiError("This question took too long to answer. Please try again.")
     if resp.status_code >= 400:
         raise ApiError(f"The API returned an error (HTTP {resp.status_code}).")
     return AgentAnswer.model_validate(resp.json())

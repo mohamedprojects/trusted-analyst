@@ -33,6 +33,8 @@ import json
 import logging
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, runtime_checkable
 
@@ -57,7 +59,7 @@ from trusted_analyst.contracts import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from tenacity.wait import wait_base
 
@@ -231,9 +233,12 @@ class LLMProviderError(RuntimeError):
     `str(exc)` is the technical detail; `user_message` is what an end user should read.
     """
 
-    def __init__(self, detail: str, *, status_code: int | None = None) -> None:
+    def __init__(
+        self, detail: str, *, status_code: int | None = None, timed_out: bool = False
+    ) -> None:
         super().__init__(detail)
         self.status_code = status_code
+        self.timed_out = timed_out
 
     @property
     def user_message(self) -> str:
@@ -244,6 +249,8 @@ class LLMProviderError(RuntimeError):
             )
         if self.status_code is not None and self.status_code >= 500:
             return "The AI model is temporarily unavailable. Please try again in a few minutes."
+        if self.timed_out:
+            return "The AI model took too long to respond. Please try again in a few minutes."
         return "The AI model returned an error, so this question could not be answered."
 
 
@@ -319,6 +326,31 @@ class BaseLLMClient:
             ModelRole.FAST: self.settings.llm_model_fast,
             ModelRole.JUDGE: self.settings.llm_model_judge,
         }[role]
+
+    def _call(
+        self,
+        create: Callable[..., Any],
+        kwargs: dict[str, Any],
+        *,
+        is_retryable: Callable[[BaseException], bool],
+        wait: wait_base,
+    ) -> Any:
+        """One SDK request with retries, inside the current `time_limit` when there is one."""
+
+        def attempt() -> Any:
+            left = time_left_s()
+            if left is None:
+                return create(**kwargs)
+            if left <= 0:
+                raise LLMProviderError("no time left for this question", timed_out=True)
+            return create(**kwargs, timeout=min(self.settings.llm_timeout_s, left))
+
+        try:
+            return _retrying(self.settings.llm_max_retries, is_retryable, wait)(attempt)
+        except LLMProviderError:
+            raise
+        except Exception as exc:
+            raise _provider_error(exc) from exc
 
     # -- backend hook --------------------------------------------------------
     def _turn(
@@ -429,6 +461,27 @@ class BaseLLMClient:
         )
 
 
+_deadline: ContextVar[float | None] = ContextVar("llm_deadline", default=None)
+# A retry with less time than this left cannot realistically finish.
+MIN_CALL_S: Final = 5.0
+
+
+@contextmanager
+def time_limit(seconds: float) -> Iterator[None]:
+    """Bound every model call made in this thread, retries and waits included."""
+    token = _deadline.set(time.monotonic() + seconds)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+
+
+def time_left_s() -> float | None:
+    """Seconds left in the current `time_limit`, or None when there is none."""
+    deadline = _deadline.get()
+    return None if deadline is None else deadline - time.monotonic()
+
+
 # Longest pause a provider may ask for before we give up instead of keeping the user waiting.
 MAX_PROVIDER_WAIT_S: Final = 60.0
 _RETRY_DELAY_IN_BODY: Final = re.compile(r"""retryDelay['"]?\s*:\s*['"](\d+(?:\.\d+)?)s""")
@@ -466,7 +519,9 @@ def _retrying(
 
     def give_up(state: RetryCallState) -> bool:
         asked = provider_wait_s(failure(state)) or 0.0
-        return out_of_attempts(state) or asked > MAX_PROVIDER_WAIT_S
+        left = time_left_s()
+        too_late = left is not None and state.upcoming_sleep + MIN_CALL_S > left
+        return out_of_attempts(state) or asked > MAX_PROVIDER_WAIT_S or too_late
 
     return Retrying(
         stop=give_up,
@@ -534,11 +589,12 @@ class AnthropicLLMClient(BaseLLMClient):
             kwargs["cache_control"] = {"type": "ephemeral"}  # tools + system are stable
         if supports_effort(model):
             kwargs["output_config"] = {"effort": ROLE_EFFORT[role]}
-        retrying = _retrying(self.settings.llm_max_retries, anthropic_is_retryable, self.retry_wait)
-        try:
-            response = retrying(self._client.messages.create, **kwargs)
-        except Exception as exc:
-            raise _provider_error(exc) from exc
+        response = self._call(
+            self._client.messages.create,
+            kwargs,
+            is_retryable=anthropic_is_retryable,
+            wait=self.retry_wait,
+        )
         usage = response.usage
         return RawTurn(
             content=[_block_to_dict(b) for b in response.content],
@@ -577,7 +633,9 @@ def _block_to_dict(block: Any) -> dict[str, Any]:
 def _provider_error(exc: BaseException) -> LLMProviderError:
     status = getattr(exc, "status_code", None)
     return LLMProviderError(
-        _describe_error(exc), status_code=status if isinstance(status, int) else None
+        _describe_error(exc),
+        status_code=status if isinstance(status, int) else None,
+        timed_out=type(exc).__name__ == "APITimeoutError",  # same name in both SDKs
     )
 
 
@@ -763,11 +821,12 @@ class OpenAICompatLLMClient(BaseLLMClient):
         if tools:
             kwargs["tools"] = to_openai_tools(tools)
             kwargs["tool_choice"] = "auto"
-        retrying = _retrying(self.settings.llm_max_retries, openai_is_retryable, self.retry_wait)
-        try:
-            response = retrying(self._client.chat.completions.create, **kwargs)
-        except Exception as exc:
-            raise _provider_error(exc) from exc
+        response = self._call(
+            self._client.chat.completions.create,
+            kwargs,
+            is_retryable=openai_is_retryable,
+            wait=self.retry_wait,
+        )
         if not getattr(response, "choices", None):
             raise LLMProviderError("openai_compat: response has no choices")
         choice = response.choices[0]
@@ -824,6 +883,8 @@ __all__ = [
     "from_openai_message",
     "price_for",
     "supports_effort",
+    "time_left_s",
+    "time_limit",
     "to_openai_messages",
     "to_openai_tools",
 ]

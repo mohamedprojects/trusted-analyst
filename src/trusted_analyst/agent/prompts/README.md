@@ -21,5 +21,5 @@ Templates use `{{name}}` placeholders, filled in by `trusted_analyst.agent.promp
 ## History
 
 - `v1` was edited in place during development (review fixes: result_id guidance,
-  metrics_used removed, the templated guardrail block limit; 2026-12-22: `interpretation`). That was allowed because no
+  metrics_used removed, the templated guardrail block limit; 2026-12-22: `interpretation`; 2026-12-23: follow-up questions). That was allowed because no
   real-model eval report cited `v1` yet. From the first real-model report on, `v1` is frozen.

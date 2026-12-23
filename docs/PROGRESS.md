@@ -33,9 +33,9 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 - [x] agent loop + tools; `/ask` end to end (Phase 2; 3 review rounds; API serves the real agent, `API_USE_STUB_AGENT=true` for the stub)
 - [x] 150+ golden questions, 20% holdout, 20 smoke; fixtures generated from marts (Wave B: 179 questions, 37 holdout, 20 smoke; 2 review rounds; oracle 100%, refuse-all = refusal share; `evals.fixtures --verify` 0 drift)
 - [x] eval harness: scorers (exact integers, 1e-3 tolerance, percent policy, alternatives, Kuhn matching), AST safety check, LLM judge via `LLM_CLIENT_FACTORY`, runner, reports, charts, README table, regression gate; publish gates refuse non-anthropic, partial, fake-judge or fingerprint-mismatched runs
-- [ ] first accuracy number (smoke on a free backend, then Claude once a key exists): blocked on the agent (`contracts.AGENT_FACTORY`)
+- [ ] first accuracy number (smoke on a free backend, then Claude once a key exists): a free Gemini smoke run was done (not publishable); the Claude number needs an API key
 - [ ] record the regression baseline from the first real anthropic smoke run (`evals.regression --update-baseline`)
-- [ ] agent-engineer must: implement `AGENT_FACTORY`/`LLM_CLIENT_FACTORY` (`factory(settings)`); set `ToolCall.blocked_by_guardrail` and `ToolCall.input["sql"]` for run_sql; keep `analyst_ro` + read-only transaction even with `enable_guardrails=False` (Experiment 4)
+- [x] agent built (Phase 2): `AGENT_FACTORY`/`LLM_CLIENT_FACTORY` (`factory(settings)`); set `ToolCall.blocked_by_guardrail` and `ToolCall.input["sql"]` for run_sql; keep `analyst_ro` + read-only transaction even with `enable_guardrails=False` (Experiment 4)
 
 ## M3: Semantic layer + guardrails
 - [x] guardrails (sqlglot allowlist, PII denylist, forced LIMIT, `analyst_ro`; sqlglot on 128 MB-stack workers, structure caps, server-side result bounds)
@@ -45,10 +45,10 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 - [ ] Experiment 4 (guardrails on/off); adversarial pass rate ≥ 95%
 
 ## M4: Observability + UI + model benchmark
-- [x] Langfuse tracing behind the `Tracer` protocol (agent must call `get_tracer(settings)` once per question)
+- [x] Langfuse tracing behind the `Tracer` protocol (the agent calls `get_tracer(settings)` once per question)
 - [x] app image ships MetricFlow (`semantic` extra), the parsed semantic manifest and the fake-LLM fixtures (verified: GMV by year from the container)
 - [x] FastAPI `/ask` `/health` `/metrics` + Streamlit UI (Wave B; stub agent until the real factory exists; rate limit, body cap, timeout 504, in-thread concurrency cap 503, run-config overrides off by default, guardrails always forced on over HTTP)
-- [ ] Streamlit demo against the real agent
+- [x] Streamlit demo against the real agent (free Gemini model, screenshots in the README)
 - [ ] Experiment 2 chart (Haiku vs Sonnet vs Opus; needs an API key)
 
 ## M5: Polish
@@ -79,6 +79,10 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 | 2026-12-22 | LLM retries wait as long as the provider asks (max 60 s, else give up); users see plain words, the technical error is in the confidence reason | Free-tier 429s were retried too early and shown raw. |
 | 2026-12-22 | `ambiguous-011` also accepts the city of Sao Paulo | The question names a city and a state; found while reviewing a smoke run, but the reading is right whatever the model answered. |
 | 2026-12-22 | CI runs `tests/db` on the sample with `REQUIRE_DB_TESTS=1`; the sample folder is always recorded as `sample` | The read-only role and executor tests never ran in CI. Loading the sample through `OLIST_DATA_DIR` was recorded as `local`. |
+| 2026-12-23 | One time budget per question (`AGENT_TIME_BUDGET_S`, 90 s, never above 75% of the API timeout) covers model calls, retries and waits | Retries could wait 135 s while the API gave up at 120 s, so users got an HTTP 504 instead of the plain message. |
+| 2026-12-23 | Contracts 0.4.0: `AskRequest.history` (max 5 exchanges); the UI sends the last 3. A follow-up without context is flagged by the classifier (`incomplete`) and asked back in code, not guessed | "And in 2017?" was answered with three guessed metrics at high confidence. History is untrusted text and never a source of numbers. Prompt `v1` edited in place (no published number cites it). |
+| 2026-12-23 | An unreachable warehouse ends the run with status `error`; `/health` reports `database` but stays HTTP 200 | It took 46 s and was labelled "can't answer from this data". Restarting the API does not fix the database. |
+| 2026-12-23 | Nightly eval is skipped without Kaggle credentials | It fell back to the sample, which `evals.run` refuses. |
 | 2026-12-20 | dbt `intermediate` materialized as tables | Removes view→view deps that deadlocked concurrent rebuilds. |
 | 2026-12-21 | Unknown-column guard rejections use the DB-error repair budget; guardrail blocks have their own cap (2, or 1 with retries off); guardrail/DB-pool unavailability is an infrastructure error, not a block | Keeps Experiments 3 and 4 measuring what they claim. |
 | 2026-12-21 | `analyst_ro` gets `temp_file_limit = 1GB` (superuser-only, so enforced) | Caps disk spill of heavy guardrails-off queries. |
