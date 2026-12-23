@@ -50,7 +50,6 @@ jobs:
       PGPASSWORD: ci-password
       HAS_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
       HAS_KAGGLE_KEY: ${{ secrets.KAGGLE_KEY != '' && secrets.KAGGLE_USERNAME != '' }}
-      SAMPLE_DATA_DIR: ingestion/sample/olist
     steps:
       - uses: actions/checkout@v4
       - name: Detect what exists yet
@@ -60,6 +59,8 @@ jobs:
           for f in dbt/dbt_project.yml ingestion/run.py evals/run.py; do
             [ -f "$f" ] || { ok=false; echo "::notice title=eval skipped::$f does not exist yet"; }
           done
+          # The golden fixtures come from the real Olist data; evals.run refuses the sample.
+          [ "$HAS_KAGGLE_KEY" = "true" ] || { ok=false; echo "::notice title=eval skipped::KAGGLE_USERNAME / KAGGLE_KEY secrets are not set (the eval needs the real data)"; }
           [ "$HAS_ANTHROPIC_KEY" = "true" ] || { ok=false; echo "::notice title=eval skipped::ANTHROPIC_API_KEY secret is not set"; }
           echo "run=$ok" >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@v6
@@ -89,18 +90,12 @@ jobs:
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
-        run: |
-          if [ "$HAS_KAGGLE_KEY" != "true" ]; then
-            echo "::notice title=sample data::no Kaggle credentials; ingesting $SAMPLE_DATA_DIR"
-            export OLIST_DATA_DIR="$SAMPLE_DATA_DIR"
-            echo "OLIST_DATA_DIR=$SAMPLE_DATA_DIR" >> "$GITHUB_ENV"
-          fi
-          uv run python -m ingestion.run
+          OLIST_ALLOW_SAMPLE_FALLBACK: "false"
+        run: uv run python -m ingestion.run
       - name: dbt build
         if: steps.detect.outputs.run == 'true'
         run: uv run dbt build --project-dir dbt --profiles-dir dbt
-      # TODO(eval-engineer): compare against the committed baseline and fail on a >5 point
-      # accuracy regression.
+      # The baseline is a smoke-suite one, so the regression gate runs in ci.yml, not here.
       - name: Eval
         if: steps.detect.outputs.run == 'true'
         env:
