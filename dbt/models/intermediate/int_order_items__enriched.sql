@@ -1,3 +1,5 @@
+-- Grain: one row per order line, with the date and flags of its order.
+-- Rule: many items join to one order, so this join cannot create extra rows.
 with items as (
 
     select * from {{ ref('stg_olist__order_items') }}
@@ -20,6 +22,7 @@ select
     items.shipping_limit_at,
     items.price,
     items.freight_value,
+    -- copied from the order, never recomputed here, so both levels always agree
     orders.is_valid_order,
     orders.is_delivered,
     orders.is_delivered_on_time

@@ -1,3 +1,6 @@
+-- Grain: one row per order, in any status.
+-- Rules are computed in int_orders__enriched; this model only chooses the public columns.
+-- For revenue, filter on is_valid_order: canceled orders are included here.
 with orders as (
 
     select * from {{ ref('int_orders__enriched') }}
@@ -22,6 +25,7 @@ select
     order_value,
     payment_value,
     is_delivered,
+    -- null while undelivered, so averages ignore those orders
     is_delivered_on_time,
     delivery_days,
     -- extras beyond the contract

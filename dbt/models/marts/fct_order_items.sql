@@ -1,3 +1,5 @@
+-- Grain: one row per order line. Main table for revenue: GMV = sum(price) where is_valid_order.
+-- Use it (not fct_orders) to split revenue by product or seller.
 with items as (
 
     select * from {{ ref('int_order_items__enriched') }}

@@ -1,3 +1,5 @@
+-- Grain: one row per order that has at least one payment.
+-- Same fan-out rule as int_orders__item_totals: sum to one row per order before joining.
 with payments as (
 
     select * from {{ ref('stg_olist__order_payments') }}
@@ -8,7 +10,7 @@ ranked as (
 
     select
         *,
-        -- the payment method that carried the most money; ties go to the first installment
+        -- the payment method that carried the most money; ties go to the first payment
         row_number() over (
             partition by order_id
             order by payment_value desc nulls last, payment_sequential
@@ -34,4 +36,5 @@ select
 from totals
 inner join ranked
     on totals.order_id = ranked.order_id
+    -- exactly one payment type per order, so the join cannot multiply rows
     and ranked.payment_rank = 1

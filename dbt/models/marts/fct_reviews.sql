@@ -1,3 +1,5 @@
+-- Grain: one row per (review_id, order_id), for orders in any status.
+-- An order can have several reviews.
 with reviews as (
 
     select * from {{ ref('stg_olist__order_reviews') }}
@@ -23,5 +25,6 @@ select
     -- extra beyond the contract: purchase date of the reviewed order (time axis for metrics)
     orders.order_date
 from reviews
+-- many reviews join to one order, so no extra rows
 left join orders
     on reviews.order_id = orders.order_id

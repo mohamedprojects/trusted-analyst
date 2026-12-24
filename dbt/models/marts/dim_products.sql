@@ -1,3 +1,4 @@
+-- Grain: one row per product.
 with products as (
 
     select * from {{ ref('stg_olist__products') }}
@@ -26,5 +27,6 @@ select
     products.product_height_cm,
     products.product_width_cm
 from products
+-- left join: a product without a translation must stay, or its sales would disappear
 left join translation
     on products.product_category_name = translation.product_category_name

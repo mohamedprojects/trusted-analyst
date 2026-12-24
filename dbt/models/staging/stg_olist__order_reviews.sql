@@ -1,3 +1,4 @@
+-- Grain: one row per (review_id, order_id).
 with source as (
 
     select * from {{ source('raw', 'order_reviews') }}
@@ -10,6 +11,7 @@ typed as (
         trim(review_id) as review_id,
         trim(order_id) as order_id,
         trim(review_score)::numeric::integer as review_score,
+        -- most optional text is empty: null means "no comment written"
         nullif(trim(review_comment_title), '') as review_comment_title,
         nullif(trim(review_comment_message), '') as review_comment_message,
         nullif(trim(review_creation_date), '')::timestamp as review_created_at,
@@ -18,9 +20,9 @@ typed as (
 
 ),
 
--- review_id is NOT unique in Olist (one id can cover several orders) and a few
--- (review_id, order_id) pairs appear twice with different answer timestamps.
--- Keep the latest answer per pair so review_key is a true primary key.
+-- review_id is NOT unique in Olist (one id can cover several orders), so the key is the pair
+-- (review_id, order_id). The current files contain no repeated pair; if a future load does, keep
+-- only the latest answer so review_key stays a true primary key.
 deduplicated as (
 
     select
