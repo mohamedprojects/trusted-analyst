@@ -38,7 +38,7 @@ _No eval results yet._
 
 ## What it does
 
-- Loads the Olist Brazilian e-commerce dataset (9 CSVs) into Postgres with Dagster assets, then models it with dbt into staging, intermediate and marts layers (22 models).
+- Loads the Olist Brazilian e-commerce dataset (9 CSVs) into Postgres with Dagster assets, then models it with dbt into staging, intermediate and marts layers (21 models).
 - Defines 19 metrics (8 headline business metrics plus building blocks) over 7 semantic models in a MetricFlow semantic layer, with one written definition per metric in [`dbt/METRICS.md`](dbt/METRICS.md).
 - Exposes a FastAPI service (`/ask`, `/health`, `/metrics`) and a Streamlit chat UI that shows the answer, SQL, table, chart, confidence and trace link. Both serve the real agent by default; `API_USE_STUB_AGENT=true` swaps in a labelled keyword stub (`model="stub"`).
 - Includes a Langfuse tracer (self-hosted, compose profile `observability`; no-op without keys). The agent calls it once per question.

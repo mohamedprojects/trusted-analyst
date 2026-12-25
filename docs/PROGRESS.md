@@ -14,7 +14,7 @@ Maintained by the orchestrator. Each milestone is done when its "done when" line
 
 ## M1: Data platform
 - [x] Dagster assets: Olist CSV → `raw` (idempotent; source = `OLIST_DATA_DIR` → Kaggle → committed synthetic sample; provenance in `raw._load_metadata`)
-- [x] dbt staging / intermediate / marts matching `contracts.MARTS` (22 models; extra columns listed in `dbt/METRICS.md`)
+- [x] dbt staging / intermediate / marts matching `contracts.MARTS` (21 models; extra columns listed in `dbt/METRICS.md`)
 - [x] `dbt build` green on the sample: 141 pass, 1 expected warn (`assert_payments_cover_order_value`)
 - [x] 8 contract metrics + building blocks in MetricFlow; `mf validate-configs` clean (`make semantic`)
 - [x] `analyst_ro`: SELECT on marts only, no TEMP/CREATE/DML; timeout + read-only are role defaults only (see M3)
